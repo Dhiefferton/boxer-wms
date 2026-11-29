@@ -9,6 +9,7 @@ import SeparacaoErp from './pages/SeparacaoErp.jsx';
 import Inventario from './pages/Inventario.jsx';
 import Picking from './pages/Picking.jsx';
 import NfImportacao from './pages/NfImportacao.jsx';
+import BaixaRequisicao from './pages/BaixaRequisicao.jsx';
 import AlmoxConferencia from './pages/AlmoxConferencia.jsx';
 import AlmoxGuardar from './pages/AlmoxGuardar.jsx';
 import AlmoxReposicao from './pages/AlmoxReposicao.jsx';
@@ -100,6 +101,14 @@ function ConteudoApp() {
                 element={
                     <RotaProtegida permissao="col.almox_conferencia">
                         <AlmoxConferencia />
+                    </RotaProtegida>
+                }
+            />
+            <Route
+                path="/baixa-requisicao"
+                element={
+                    <RotaProtegida permissao="col.baixa_requisicao">
+                        <BaixaRequisicao />
                     </RotaProtegida>
                 }
             />

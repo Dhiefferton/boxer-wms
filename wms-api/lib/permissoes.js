@@ -98,6 +98,7 @@ const CATALOGO = [
     tela('col.transferencia', 'coletor', 'Transferência de Depósito', REC),
     tela('col.estoque_devolucao', 'coletor', 'Estoque Devolução', REC),
     tela('col.almox_conferencia', 'coletor', 'Conferência Almoxarifado', REC),
+    tela('col.baixa_requisicao', 'coletor', 'Baixa requisição (reserva semanal)', REC),
     tela('col.almox_guardar', 'coletor', 'Guardar no vertical (Almoxarifado)', REC),
     tela('col.almox_reposicao', 'coletor', 'Reposição caixa bin (Almoxarifado)', REC),
 
@@ -125,6 +126,7 @@ const CATALOGO = [
     acao('almox.conferir', 'Almoxarifado vertical', 'Conferir lotes do almoxarifado (foto x catálogo)', REC, [
         'POST /almox-vertical/conferencia/:nfItemId', 'POST /almox-vertical/conferencia/:nfItemId/fotos', 'DELETE /almox-vertical/fotos/:id',
     ]),
+    acao('baixa_requisicao.baixar', 'Almoxarifado vertical', 'Baixar itens de requisição na reserva semanal do Zen', REC, ['POST /baixa-requisicao/bipar']),
     acao('almox.guardar', 'Almoxarifado vertical', 'Guardar e mudar lotes de posição no vertical do almoxarifado', REC, ['POST /almox-vertical/guardar']),
     acao('almox.repor', 'Almoxarifado vertical', 'Repor caixa bin a partir do vertical do almoxarifado', REC, ['POST /almox-vertical/reposicao']),
 
@@ -279,6 +281,7 @@ const MODULOS = {
     '/backfill': { editar: 'sistema.manutencao', leitura: ['sistema.manutencao'] },
     '/carga-almoxarifado': { editar: 'carga_almox.executar', leitura: ['dash.carga_almoxarifado'] },
     '/almox-vertical': { editar: 'mapa.editar' },
+    '/baixa-requisicao': { editar: 'baixa_requisicao.baixar', leitura: ['col.baixa_requisicao'] },
     '/acessos': { editar: 'acessos.gerenciar', leitura: ['acessos.gerenciar'] },
 };
 

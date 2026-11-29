@@ -27,6 +27,7 @@ const pulmaoRouter = require('./routes/pulmao');
 const transferenciaDepositoRouter = require('./routes/transferencia-deposito');
 const relatoriosRouter = require('./routes/relatorios');
 const cargaAlmoxarifadoRouter = require('./routes/carga-almoxarifado');
+const baixaRequisicaoRouter = require('./routes/baixa-requisicao');
 const almoxVerticalRouter = require('./routes/almox-vertical');
 const devolucaoEstoqueRouter = require('./routes/devolucao-estoque');
 const frotasNotaRouter = require('./routes/frotas-nota');
@@ -105,6 +106,8 @@ app.use('/transferencia-deposito', exigirLogin, bloquearEscritaSomenteLeitura, t
 // relatório nenhum por causa do método POST).
 app.use('/relatorios', exigirLogin, relatoriosRouter);
 app.use('/carga-almoxarifado', exigirLogin, exigirCargo('admin'), cargaAlmoxarifadoRouter);
+// Baixa de requisição (uso e consumo) na reserva semanal do Zen - coletor (28/11/2026)
+app.use('/baixa-requisicao', exigirLogin, bloquearEscritaSomenteLeitura, baixaRequisicaoRouter);
 app.use('/almox-vertical', exigirLogin, bloquearEscritaSomenteLeitura, almoxVerticalRouter);
 app.use('/devolucao-estoque', exigirLogin, bloquearEscritaSomenteLeitura, devolucaoEstoqueRouter);
 // /ordens-producao: OP (componentes -> produto final). Só WMS por enquanto, sem ZenERP.

@@ -60,6 +60,7 @@ export default function Menu() {
               ]
             : []),
         { rota: '/separacao-erp', label: 'Separação', contador: null, cor: 'accent', permissao: 'col.separacao' },
+        { rota: '/baixa-requisicao', label: 'Baixa requisição', contador: null, cor: 'accent', permissao: 'col.baixa_requisicao' },
         { rota: '/transferencia-deposito', label: 'Transferência de Depósito', contador: null, cor: 'accent', permissao: 'col.transferencia' },
         { rota: '/estoque-devolucao', label: 'Estoque Devolução', contador: null, cor: 'accent', permissao: 'col.estoque_devolucao' },
         // 'picking' incluído em 28/09/2026 a pedido do Dhiefferton, pra dar
