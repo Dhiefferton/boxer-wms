@@ -126,7 +126,7 @@ const CATALOGO = [
     acao('almox.conferir', 'Almoxarifado vertical', 'Conferir lotes do almoxarifado (foto x catálogo)', REC, [
         'POST /almox-vertical/conferencia/:nfItemId', 'POST /almox-vertical/conferencia/:nfItemId/fotos', 'DELETE /almox-vertical/fotos/:id',
     ]),
-    acao('baixa_requisicao.baixar', 'Almoxarifado vertical', 'Baixar itens de requisição na reserva semanal do Zen', REC, ['POST /baixa-requisicao/bipar']),
+    acao('baixa_requisicao.baixar', 'Almoxarifado vertical', 'Baixar itens de requisição na reserva semanal do Zen', REC, ['POST /baixa-requisicao/bipar', 'POST /baixa-requisicao/desfazer/:id']),
     acao('almox.guardar', 'Almoxarifado vertical', 'Guardar e mudar lotes de posição no vertical do almoxarifado', REC, ['POST /almox-vertical/guardar']),
     acao('almox.repor', 'Almoxarifado vertical', 'Repor caixa bin a partir do vertical do almoxarifado', REC, ['POST /almox-vertical/reposicao']),
 

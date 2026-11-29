@@ -42,6 +42,8 @@ function garantirTabela() {
                     criado_em              TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
                 CREATE INDEX IF NOT EXISTS idx_baixas_req_reserva ON baixas_requisicao (reserva_id, criado_em DESC);
+                ALTER TABLE baixas_requisicao ADD COLUMN IF NOT EXISTS desfeita_em TIMESTAMPTZ;
+                ALTER TABLE baixas_requisicao ADD COLUMN IF NOT EXISTS desfeita_por TEXT;
             `);
             // Tipo de movimentação próprio no histórico (a tabela tem CHECK com a lista de tipos/destinos)
             const ajustar = async (nome, coluna, valor) => {
@@ -148,7 +150,7 @@ router.get('/reserva/:numero', async (req, res) => {
         const reserva = await lerReserva(req.params.numero);
         if (reserva.erro) return res.status(400).json({ erro: reserva.erro });
         const { rows } = await pool.query(
-            `SELECT sku, descricao, numero_serie, quantidade, operador, criado_em FROM baixas_requisicao
+            `SELECT id, sku, descricao, numero_serie, quantidade, operador, criado_em, desfeita_em, desfeita_por, origem FROM baixas_requisicao
               WHERE reserva_id = $1 ORDER BY criado_em DESC LIMIT 200`, [reserva.id]);
         res.json({ reserva, baixas: rows.map((r) => ({ ...r, quantidade: Number(r.quantidade) })) });
     } catch (e) {
@@ -289,6 +291,99 @@ router.post('/bipar', async (req, res) => {
         if (e.status) return res.status(e.status).json({ erro: e.message });
         console.error('[baixa-requisicao] bipar:', e?.response?.data || e);
         res.status(502).json({ erro: `Falha ao baixar no Zen: ${e.message}` });
+    }
+});
+
+// POST /baixa-requisicao/desfazer/:id - desfaz uma baixa bipada errado (28/11/2026)
+// No Zen: tira as unidades da reserva (reservationOpAllocateStockRevert), conferindo pelo
+// total reservado do SKU. No WMS: serial volta para em estoque, caixa bin recebe a quantidade
+// de volta, movimentação de estorno no histórico. A baixa fica marcada como desfeita.
+router.post('/desfazer/:id', async (req, res) => {
+    const operador = req.usuario?.nome || null;
+    try {
+        await garantirTabela();
+        const b = (await pool.query(`SELECT * FROM baixas_requisicao WHERE id = $1`, [Number(req.params.id) || 0])).rows[0];
+        if (!b) return res.status(404).json({ erro: 'Baixa não encontrada' });
+        if (b.desfeita_em) return res.status(400).json({ erro: 'Essa baixa já foi desfeita' });
+        const reservaId = Number(b.reserva_id);
+        const qtd = Number(b.quantidade);
+        // marca primeiro (evita dois cliques desfazendo duas vezes); volta atrás se o Zen falhar
+        const marcou = await pool.query(`UPDATE baixas_requisicao SET desfeita_em = now(), desfeita_por = $2 WHERE id = $1 AND desfeita_em IS NULL RETURNING id`, [b.id, operador]);
+        if (!marcou.rowCount) return res.status(409).json({ erro: 'Essa baixa acabou de ser desfeita' });
+        try {
+          if (b.origem === 'serial Zen' && b.zen_stock_id) {
+            // serial de fábrica: a própria linha do serial sai da reserva
+            const l = lista(await zenErpGet('/material/stock', { q: `id==${b.zen_stock_id}`, max: 1 }))[0];
+            if (!l || Number(l.reservation?.id) !== reservaId) throw Object.assign(new Error(`O serial ${b.numero_serie} não está mais na reserva ${reservaId} no Zen`), { status: 409 });
+            try {
+                await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${Number(l.quantity) || 1}`, {});
+            } catch (e) {
+                console.warn(`[baixa-requisicao] desfazer ${b.id}: erro no revert do serial, conferindo`, e?.response?.data || e.message);
+            }
+            const depois = lista(await zenErpGet('/material/stock', { q: `id==${b.zen_stock_id}`, max: 1 }))[0];
+            if (Number(depois?.reservation?.id || 0) === reservaId) throw new Error('o Zen não confirmou a retirada do serial da reserva');
+          } else {
+            const antes = await reservadoNoZen(reservaId, b.sku);
+            if (antes < qtd) throw Object.assign(new Error(`A reserva ${reservaId} só tem ${antes} un. de ${b.sku} no Zen - confira se já foi mexida lá`), { status: 409 });
+            const linhas = lista(await zenErpGet('/material/stock', { q: `reservation.id==${reservaId};productPacking.product.code=='${b.sku}'`, max: 100 }));
+            let feito = 0;
+            for (const l of linhas) {
+                if (Number(l.reservation?.id) !== reservaId) continue;
+                const n = Math.min(qtd - feito, Number(l.quantity) || 0);
+                if (n <= 0) continue;
+                try {
+                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${n}`, {});
+                } catch (e) {
+                    console.warn(`[baixa-requisicao] desfazer ${b.id}: erro no revert da linha ${l.id}, conferindo`, e?.response?.data || e.message);
+                }
+                const agora = await reservadoNoZen(reservaId, b.sku);
+                if (antes - agora < feito + n) throw new Error(`o Zen não confirmou a retirada de ${n} un. (linha ${l.id})`);
+                feito += n;
+                if (feito >= qtd) break;
+            }
+            if (feito < qtd) throw new Error(`só consegui tirar ${feito} de ${qtd} un. da reserva no Zen`);
+          }
+        } catch (e) {
+            await pool.query(`UPDATE baixas_requisicao SET desfeita_em = NULL, desfeita_por = NULL WHERE id = $1`, [b.id]);
+            throw e;
+        }
+
+        // WMS
+        const client = await pool.connect();
+        let saldoEtiqueta = null;
+        try {
+            await client.query('BEGIN');
+            if (b.unidade_serializada_id) {
+                await client.query(`UPDATE unidades_serializadas SET status = 'em_estoque', atualizado_em = now() WHERE id = $1 AND status = 'expedido'`, [b.unidade_serializada_id]);
+            }
+            if (b.produto_id) {
+                const p = (await client.query(`SELECT id, sku, serializado, to_jsonb(produtos) ->> 'deposito' AS deposito FROM produtos WHERE id = $1`, [b.produto_id])).rows[0];
+                if (p && !b.unidade_serializada_id && usaEtiquetaMestre(p)) {
+                    await garantirEtiquetaMestre();
+                    const mov = await movimentarEtiquetaMestre(client, {
+                        produtoId: p.id, sku: p.sku, delta: qtd, tipo: 'baixa_requisicao_desfeita',
+                        observacao: `Reserva ${reservaId} - baixa desfeita`, operador,
+                    });
+                    saldoEtiqueta = mov.saldo;
+                }
+                await client.query(
+                    `INSERT INTO movimentacoes (produto_id, tipo, quantidade, origem_tipo, destino_tipo, operador, unidade_serializada_id, numero_serie_snapshot)
+                     VALUES ($1, 'baixa_requisicao', $2, 'flutuante', 'reserva_zen_requisicao', $3, $4, $5)`,
+                    [b.produto_id, -qtd, operador ? `${operador} (desfez)` : 'desfeito', b.unidade_serializada_id, b.numero_serie ? b.numero_serie.replace(/^#/, '') : null]);
+            }
+            await client.query('COMMIT');
+        } catch (e) {
+            await client.query('ROLLBACK').catch(() => {});
+            console.error('[baixa-requisicao] desfazer (WMS):', e);
+            return res.status(500).json({ erro: `Tirei da reserva no Zen, mas falhou ao devolver no WMS (${e.message}). Avise o admin.` });
+        } finally {
+            client.release();
+        }
+        res.json({ ok: true, sku: b.sku, quantidade: qtd, numeroSerie: b.numero_serie, saldoEtiqueta });
+    } catch (e) {
+        if (e.status) return res.status(e.status).json({ erro: e.message });
+        console.error('[baixa-requisicao] desfazer:', e?.response?.data || e);
+        res.status(502).json({ erro: `Falha ao desfazer no Zen: ${e.message}` });
     }
 });
 

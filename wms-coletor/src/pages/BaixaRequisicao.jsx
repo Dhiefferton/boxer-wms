@@ -73,6 +73,25 @@ export default function BaixaRequisicao() {
         }
     }
 
+    // Desfazer uma baixa bipada errado: tira da reserva no Zen e devolve no WMS
+    const [desfazendo, setDesfazendo] = useState(null);
+    async function desfazer(b) {
+        if (!window.confirm(`Desfazer a baixa de ${b.sku}${b.numero_serie ? ` ${b.numero_serie}` : ''} (${b.quantidade} un.)?\n\nSai da reserva ${reserva.id} no Zen e volta para o estoque do WMS.`)) return;
+        setErro(null);
+        setAviso(null);
+        setDesfazendo(b.id);
+        try {
+            const r = await api.post(`/baixa-requisicao/desfazer/${b.id}`, {});
+            setAviso(`Baixa desfeita: ${r.sku}${r.numeroSerie ? ` ${r.numeroSerie}` : ''} · ${r.quantidade} un. voltaram para o estoque`
+                + (r.saldoEtiqueta != null ? ` · caixa bin com ${r.saldoEtiqueta}` : ''));
+            recarregar();
+        } catch (e) {
+            setErro(e.message);
+        } finally {
+            setDesfazendo(null);
+        }
+    }
+
     useEffect(() => {
         if (numero && !reserva) abrirReserva(numero);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,7 +122,7 @@ export default function BaixaRequisicao() {
         );
     }
 
-    const total = baixas.reduce((t, b) => t + b.quantidade, 0);
+    const total = baixas.filter((b) => !b.desfeita_em).reduce((t, b) => t + b.quantidade, 0);
 
     return (
         <div className="tela">
@@ -117,7 +136,7 @@ export default function BaixaRequisicao() {
                 <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>Reserva do Zen</p>
                 <p style={{ fontSize: 20, fontWeight: 700 }}>#{reserva.id}</p>
                 {reserva.descricao && <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{reserva.descricao}</p>}
-                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>{baixas.length} baixa(s) · {total} un. pelo WMS</p>
+                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>{baixas.filter((b) => !b.desfeita_em).length} baixa(s) · {total} un. pelo WMS</p>
             </div>
 
             {!pendente ? (
@@ -156,11 +175,24 @@ export default function BaixaRequisicao() {
             {baixas.length > 0 && (
                 <>
                     <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>Baixados nesta reserva</p>
-                    {baixas.map((b, i) => (
-                        <div key={i} className="card" style={{ padding: '8px 12px' }}>
-                            <p style={{ fontSize: 13, fontWeight: 600 }}>
-                                {b.sku} · {b.quantidade} un.{b.numero_serie ? ` · ${b.numero_serie}` : ''}
-                            </p>
+                    {baixas.map((b) => (
+                        <div key={b.id} className="card" style={{ padding: '8px 12px', opacity: b.desfeita_em ? 0.55 : 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <p style={{ fontSize: 13, fontWeight: 600, flex: 1, textDecoration: b.desfeita_em ? 'line-through' : 'none' }}>
+                                    {b.sku} · {b.quantidade} un.{b.numero_serie ? ` · ${b.numero_serie}` : ''}
+                                </p>
+                                {!b.desfeita_em && (
+                                    <button onClick={() => desfazer(b)} disabled={!!desfazendo || ocupado}
+                                        style={{ minHeight: 0, padding: '4px 10px', fontSize: 12, color: 'var(--danger-text)' }}>
+                                        {desfazendo === b.id ? 'Desfazendo…' : 'Desfazer'}
+                                    </button>
+                                )}
+                            </div>
+                            {b.desfeita_em && (
+                                <p style={{ fontSize: 11, color: 'var(--danger-text)' }}>
+                                    Desfeita por {b.desfeita_por || '—'} · {new Date(b.desfeita_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                </p>
+                            )}
                             <p style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{b.descricao}</p>
                             <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                                 {b.operador || '—'} · {new Date(b.criado_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
