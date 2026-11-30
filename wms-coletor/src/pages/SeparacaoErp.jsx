@@ -40,6 +40,16 @@ function seloPerfil(codigo) {
     return ROTULO_PERFIL[codigo] || codigo;
 }
 
+// Tag verde (30/11/2026): todas as peças do almoxarifado do pedido já foram bipadas.
+function TagAlmoxConcluido({ ativo }) {
+    if (!ativo) return null;
+    return (
+        <span className="badge" style={{ fontSize: 11, background: '#dcfce7', color: '#166534', border: '1px solid #86efac' }}>
+            ✓ Peças do almoxarifado concluídas
+        </span>
+    );
+}
+
 // 25/11/2026: pedido com peças do almoxarifado mostra "<perfil>/Almoxarifado" em amarelo.
 function SeloPerfil({ codigo, temAlmox }) {
     const rotulo = seloPerfil(codigo);
@@ -703,7 +713,10 @@ export default function SeparacaoErp() {
                             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                                 {rotuloDe(rotulosStatus, 'etapa_pedido', p.etapa_separacao, ETAPA_LABEL[p.etapa_separacao] || p.etapa_separacao)}
                             </span>
-                            <SeloPerfil codigo={p.perfil_separacao_codigo} temAlmox={p.precisa_duas_vias} />
+                            <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                                <SeloPerfil codigo={p.perfil_separacao_codigo} temAlmox={p.precisa_duas_vias} />
+                                <TagAlmoxConcluido ativo={p.almox_concluido} />
+                            </span>
                         </span>
                     </button>
                     </div>
@@ -784,8 +797,10 @@ export default function SeparacaoErp() {
                     </p>
                 )}
                 {seloPerfil(pedido.perfil_separacao_codigo) && (
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
                         <SeloPerfil codigo={pedido.perfil_separacao_codigo} temAlmox={pedido.precisa_duas_vias} />
+                        <TagAlmoxConcluido ativo={pedido.almox_concluido || (Array.isArray(itens) && itens.some((i) => i.almoxarifado && !i.separado_externo)
+                            && itens.filter((i) => i.almoxarifado && !i.separado_externo).every((i) => Number(i.quantidade_separada) >= Number(i.quantidade_x)))} />
                     </div>
                 )}
             </div>

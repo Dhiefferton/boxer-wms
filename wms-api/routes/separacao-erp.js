@@ -395,6 +395,8 @@ const { rows } = await pool.query(
 foto_separacao_base64, fotos_separacao_base64, volume_id, volume_quantidade,
 transportadora_nome, cliente_nome, perfil_separacao_codigo,
 EXISTS (SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id WHERE ip.pedido_id = pedidos.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false))) AS precisa_duas_vias,
+(EXISTS (SELECT 1 FROM itens_pedido ip JOIN produtos pr ON pr.id = ip.produto_id WHERE ip.pedido_id = pedidos.id AND COALESCE(pr.separado_pelo_almoxarifado, false))
+ AND NOT EXISTS (SELECT 1 FROM itens_pedido ip JOIN produtos pr ON pr.id = ip.produto_id WHERE ip.pedido_id = pedidos.id AND COALESCE(pr.separado_pelo_almoxarifado, false) AND ip.quantidade_separada < ip.quantidade_x)) AS almox_concluido,
 COALESCE((SELECT (to_jsonb(ps) ->> 'termina_ao_finalizar_reserva')::boolean FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), false) AS termina_ao_finalizar_reserva,
 COALESCE((SELECT to_jsonb(ps) ->> 'fluxo' FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), 'expedicao') AS fluxo,
 COALESCE((SELECT (to_jsonb(ps) ->> 'conferencia_embarque')::boolean FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), true) AS conferencia_embarque
@@ -795,7 +797,13 @@ EXISTS (
 -- 30/11/2026: item sem cadastro OU peça do almoxarifado cadastrada (depois da virada as peças têm cadastro)
 SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id
 WHERE ip.pedido_id = p.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false))
-) AS precisa_duas_vias
+) AS precisa_duas_vias,
+-- 30/11/2026: todas as peças do almoxarifado (cadastradas) do pedido já bipadas -> tag "Peças do almoxarifado concluídas"
+(EXISTS (SELECT 1 FROM itens_pedido ip JOIN produtos pr ON pr.id = ip.produto_id
+          WHERE ip.pedido_id = p.id AND COALESCE(pr.separado_pelo_almoxarifado, false))
+ AND NOT EXISTS (SELECT 1 FROM itens_pedido ip JOIN produtos pr ON pr.id = ip.produto_id
+          WHERE ip.pedido_id = p.id AND COALESCE(pr.separado_pelo_almoxarifado, false) AND ip.quantidade_separada < ip.quantidade_x)
+) AS almox_concluido
 FROM pedidos p
 WHERE p.etapa_separacao NOT IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp', 'revertido_no_zen')
 AND p.reservation_id IS NOT NULL
