@@ -244,7 +244,8 @@ const BASES = [
         from: 'pedidos pe', ordem: 'pe.criado_em DESC',
         joins: {
             it: `LEFT JOIN LATERAL (SELECT count(*) n, COALESCE(sum(ip.quantidade_x),0) qp, COALESCE(sum(ip.quantidade_separada),0) qs,
-                    bool_or(ip.produto_id IS NULL) almox FROM itens_pedido ip WHERE ip.pedido_id = pe.id) it ON true`,
+                    bool_or(ip.produto_id IS NULL OR COALESCE(pra.separado_pelo_almoxarifado, false)) almox
+                    FROM itens_pedido ip LEFT JOIN produtos pra ON pra.id = ip.produto_id WHERE ip.pedido_id = pe.id) it ON true`,
             sep: `LEFT JOIN LATERAL (SELECT string_agg(DISTINCT m.operador, ', ') ops FROM movimentacoes m
                     WHERE m.tipo = 'separacao' AND m.destino_tipo = 'pedido' AND m.destino_id = pe.id) sep ON true`,
             conf: `LEFT JOIN LATERAL (SELECT string_agg(DISTINCT m.operador, ', ') ops FROM movimentacoes m

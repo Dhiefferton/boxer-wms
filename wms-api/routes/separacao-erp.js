@@ -57,7 +57,8 @@ async function ordensDuasVias(numerosErp) {
     const { rows } = await pool.query(
         `SELECT p.numero_erp FROM pedidos p
           WHERE p.numero_erp = ANY($1::text[])
-            AND EXISTS (SELECT 1 FROM itens_pedido ip WHERE ip.pedido_id = p.id AND ip.produto_id IS NULL)`,
+            AND EXISTS (SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id
+                         WHERE ip.pedido_id = p.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false)))`,
         [numerosErp]
     );
     return new Set(rows.map((r) => String(r.numero_erp)));
@@ -393,7 +394,7 @@ const { rows } = await pool.query(
 `SELECT id, numero_erp, criado_em, reservation_id, outgoing_list_id, etapa_separacao,
 foto_separacao_base64, fotos_separacao_base64, volume_id, volume_quantidade,
 transportadora_nome, cliente_nome, perfil_separacao_codigo,
-EXISTS (SELECT 1 FROM itens_pedido ip WHERE ip.pedido_id = pedidos.id AND ip.produto_id IS NULL) AS precisa_duas_vias,
+EXISTS (SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id WHERE ip.pedido_id = pedidos.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false))) AS precisa_duas_vias,
 COALESCE((SELECT (to_jsonb(ps) ->> 'termina_ao_finalizar_reserva')::boolean FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), false) AS termina_ao_finalizar_reserva,
 COALESCE((SELECT to_jsonb(ps) ->> 'fluxo' FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), 'expedicao') AS fluxo,
 COALESCE((SELECT (to_jsonb(ps) ->> 'conferencia_embarque')::boolean FROM perfis_separacao ps WHERE ps.codigo = pedidos.perfil_separacao_codigo), true) AS conferencia_embarque
@@ -791,7 +792,9 @@ const { rows } = await pool.query(`
 SELECT p.id, p.numero_erp, p.reservation_id, p.outgoing_list_id, p.etapa_separacao, p.criado_em, p.impresso_em,
 p.transportadora_nome, p.cliente_nome, p.perfil_separacao_codigo,
 EXISTS (
-SELECT 1 FROM itens_pedido ip WHERE ip.pedido_id = p.id AND ip.produto_id IS NULL
+-- 30/11/2026: item sem cadastro OU peça do almoxarifado cadastrada (depois da virada as peças têm cadastro)
+SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id
+WHERE ip.pedido_id = p.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false))
 ) AS precisa_duas_vias
 FROM pedidos p
 WHERE p.etapa_separacao NOT IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp', 'revertido_no_zen')
