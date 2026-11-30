@@ -365,6 +365,7 @@ export default function SeparacaoErp() {
                 const r = await api.post(`/separacao-erp/${pedidoId}/alocar-pendentes`, {});
                 setAlocacao({ rodando: true, pendentes: r.pendentes, erros: r.erros || [] });
                 if (r.pedidoCompleto || r.pendentes === 0) {
+                    if (autoAlocRef.current.chave) autoAlocRef.current.feitos.add(autoAlocRef.current.chave);
                     setAlocacao(null);
                     abrirPedido(pedidoId);
                     return;
@@ -381,26 +382,33 @@ export default function SeparacaoErp() {
         }
     }
 
-    // Alocação automática (30/11/2026, pedido do Dhiefferton: "isso tem que ser automático"): com tudo
-    // bipado e unidade aguardando alocação no Zen, o coletor aloca sozinho - ao abrir a ordem, depois de
-    // recarregar a tela, ou de novo depois de uma falha (até 3 tentativas, 10 s entre elas). O botão
-    // "Alocar no Zen" só fica como plano B quando as tentativas automáticas acabam.
-    const autoAlocRef = useRef({ pedidoId: null, tentativas: 0, timer: null });
+    // Alocação automática (30/11/2026, pedido do Dhiefferton: "isso tem que ser automático"). Pedido com
+    // peças do almoxarifado aloca DUAS vezes: quando terminam as peças do almoxarifado e quando terminam as
+    // máquinas da expedição (o que terminar primeiro aloca primeiro). Pedido só de um tipo aloca uma vez, no
+    // fim. Também roda ao abrir a ordem / recarregar a tela, e tenta de novo depois de falha (até 3 vezes,
+    // 10 s entre elas). O botão "Alocar no Zen" fica só como plano B.
+    const autoAlocRef = useRef({ pedidoId: null, chave: null, tentativas: 0, timer: null, feitos: new Set() });
     const [, setAutoTick] = useState(0); // só pra redesenhar quando agenda/dispara a tentativa automática
     useEffect(() => {
         const ctl = autoAlocRef.current;
         if (!pedido || pedido.id !== ctl.pedidoId) {
             clearTimeout(ctl.timer);
-            autoAlocRef.current = { pedidoId: pedido?.id ?? null, tentativas: 0, timer: null };
+            autoAlocRef.current = { pedidoId: pedido?.id ?? null, chave: null, tentativas: 0, timer: null, feitos: new Set() };
         }
         if (!pedido || ETAPA_PROXIMA_ACAO[pedido.etapa_separacao] !== 'alocar-estoque') return undefined;
-        if (alocacao?.rodando) return undefined;
-        const pendentes = alocacao ? alocacao.pendentes : pedido.alocacoes_pendentes;
-        if (!(Number(pendentes) > 0)) return undefined;
-        const tudoBipado = Array.isArray(itens) && itens.length > 0
-            && itens.every((i) => Number(i.quantidade_separada) >= Number(i.quantidade_x));
-        if (!tudoBipado) return undefined;
+        if (alocacao?.rodando || !Array.isArray(itens) || itens.length === 0) return undefined;
         const c = autoAlocRef.current;
+        const pendentes = alocacao ? alocacao.pendentes : pedido.alocacoes_pendentes;
+        const feito = (i) => Number(i.quantidade_separada) >= Number(i.quantidade_x);
+        const completo = (lista) => lista.length > 0 && lista.every(feito);
+        const almox = itens.filter((i) => i.almoxarifado && !i.separado_externo);
+        const expedicao = itens.filter((i) => !i.almoxarifado);
+        let chave = null;
+        if (completo(itens)) chave = Number(pendentes) > 0 ? 'tudo' : null;
+        else if (almox.length && expedicao.length && completo(almox) && !c.feitos.has('almox')) chave = 'almox';
+        else if (almox.length && expedicao.length && completo(expedicao) && !c.feitos.has('expedicao')) chave = 'expedicao';
+        if (!chave) return undefined;
+        if (chave !== c.chave) { clearTimeout(c.timer); c.timer = null; c.chave = chave; c.tentativas = 0; }
         if (c.tentativas >= 3 || c.timer) return undefined;
         const espera = c.tentativas === 0 ? 300 : 10000;
         c.timer = setTimeout(() => {
