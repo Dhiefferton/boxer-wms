@@ -819,6 +819,44 @@ async function preencherTransportadoraEClientePendentes() {
 }
 
 // ------------------------------------------------------------
+// TRANSPORTADORA FIXA POR PERFIL (30/11/2026, pedido do Dhiefferton: Suporte e Lojinha "tudo correio"):
+// pedido desses perfis que ainda está na fila com outra transportadora (ex.: impresso antes da regra)
+// é corrigido sozinho no Zen, sem precisar reimprimir. Usa a mesma regra da impressão
+// (prepararTransportadora): "cliente retira"/"time boxer entrega" continua indo como Próprio.
+// Cada pedido é tentado no máximo 1 vez por hora; até 10 por ciclo.
+// ------------------------------------------------------------
+const tentativasTranspPerfil = new Map();
+async function corrigirTransportadoraPorPerfil() {
+    const { prepararTransportadora, TRANSPORTADORA_POR_PERFIL } = require('./lib/transportadora');
+    const perfis = Object.keys(TRANSPORTADORA_POR_PERFIL || {});
+    if (!perfis.length) return 0;
+    const { rows } = await pool.query(
+        `SELECT id, numero_erp, perfil_separacao_codigo, transportadora_nome FROM pedidos
+          WHERE perfil_separacao_codigo = ANY($1::text[])
+            AND reservation_id IS NOT NULL
+            AND etapa_separacao NOT IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp', 'revertido_no_zen')
+            AND transportadora_nome IS NOT NULL AND transportadora_nome <> 'Proprio'
+          ORDER BY criado_em DESC LIMIT 40`, [perfis]);
+    let corrigidos = 0, tentados = 0;
+    for (const pedido of rows) {
+        const alvo = String(TRANSPORTADORA_POR_PERFIL[pedido.perfil_separacao_codigo] || '').toLowerCase();
+        if (!alvo || String(pedido.transportadora_nome).toLowerCase().includes(alvo)) continue;
+        const ultima = tentativasTranspPerfil.get(pedido.id) || 0;
+        if (Date.now() - ultima < 60 * 60 * 1000) continue;
+        if (tentados >= 10) break;
+        tentados++;
+        tentativasTranspPerfil.set(pedido.id, Date.now());
+        const r = await prepararTransportadora(pedido.numero_erp);
+        if (r?.aplicado && r.transportadoraNome) {
+            await pool.query(`UPDATE pedidos SET transportadora_nome = $1 WHERE id = $2`, [r.transportadoraNome, pedido.id]);
+            corrigidos++;
+        }
+    }
+    if (corrigidos > 0) console.log(`[transportadora] ${corrigidos} pedido(s) de perfil com transportadora fixa corrigido(s) no Zen.`);
+    return corrigidos;
+}
+
+// ------------------------------------------------------------
 // ORDENS INICIADAS POR FORA (28/10/2026, ordem 48358): o almoxarifado inicia a reserva direto no
 // Zen (reservation.status vira STARTED) antes do WMS importar a ordem. Como o polling so busca
 // reservas APPROVED, essas ordens nunca chegavam na tela de Separacao. Agora tambem importa as
@@ -963,6 +1001,7 @@ async function executarCiclo() {
         // pedidos que ainda nao tem (best effort, nunca lanca erro -
         // ver comentario da funcao acima).
         await preencherTransportadoraEClientePendentes();
+        await corrigirTransportadoraPorPerfil().catch((e) => console.error('[transportadora] correção por perfil:', e.message));
     } catch (erro) {
         console.error('[zenerp] Erro no ciclo de polling:', erro.response?.data || erro.message);
     }
@@ -992,4 +1031,5 @@ module.exports = {
     limparPedidosEncerradosNoErp, sincronizarAlocacaoJaFeita, verificarPedidosRevertidosNoZen, verificarNotasLiberadasCanceladasNoZen,
     pedidoAindaExisteNoZen, consultarPickingOrderNoZen, ETAPAS_VERIFICAR_REVERSAO, ETAPAS_RESTAURAVEIS,
     preencherTransportadoraEClientePendentes,
+    corrigirTransportadoraPorPerfil,
 };
