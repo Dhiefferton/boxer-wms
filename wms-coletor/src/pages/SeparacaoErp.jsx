@@ -295,7 +295,9 @@ export default function SeparacaoErp() {
     const [caixaAlmox, setCaixaAlmox] = useState(null);
     const [qtdAlmox, setQtdAlmox] = useState('');
     function itemDaCaixa(codigo) {
-        const c = String(codigo || '').trim();
+        const c0 = String(codigo || '').trim();
+        // aceita "#M<sku>" (30/11/2026) - só tira o # quando vem seguido de M (serial continua com #)
+        const c = /^#m/i.test(c0) ? c0.slice(1) : c0;
         const semM = /^m/i.test(c) ? c.slice(1) : null;
         return (itens || []).find((it) => it.almoxarifado && !it.separado_externo && !it.serializado
             && it.status !== 'completo' && (it.sku === c || it.sku === semM || (it.codigo_barras && it.codigo_barras === c)));
@@ -303,7 +305,7 @@ export default function SeparacaoErp() {
     function biparCodigo(codigo) {
         const item = itemDaCaixa(codigo);
         // Etiqueta de caixa (M<sku>) que não abre quantidade: explica o motivo em vez de tentar como serial.
-        const c = String(codigo || '').trim();
+        const c = String(codigo || '').trim().replace(/^#(?=m)/i, '');
         if (!item && /^m\d/i.test(c)) {
             const sku = c.slice(1);
             const doPedido = (itens || []).find((it) => it.sku === sku);

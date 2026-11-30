@@ -207,10 +207,11 @@ router.post('/bipar', async (req, res) => {
         }
 
         // 2) Produto sem serial: caixa bin M<sku>, SKU ou código de barras
-        const skuM = /^M/i.test(codigo) ? codigo.slice(1) : null;
+        // 30/11/2026: aceita a caixa com "#" na frente (#M9409 - texto impresso embaixo do QR / leitor que manda o #)
+        const skuM = /^M/i.test(semHash) ? semHash.slice(1) : null;
         const produto = (await pool.query(
             `${SELECT_PRODUTO} WHERE p.ativo IS NOT FALSE AND (p.sku = $1 OR p.sku = $2 OR (p.codigo_barras IS NOT NULL AND p.codigo_barras = $1))
-              ORDER BY (p.sku = $1) DESC LIMIT 1`, [codigo, skuM])).rows[0];
+              ORDER BY (p.sku = $1) DESC LIMIT 1`, [semHash, skuM])).rows[0];
         if (produto && !produto.serializado) {
             if (!quantidade || quantidade <= 0) {
                 let saldoEtiqueta = null;

@@ -1160,7 +1160,7 @@ if (!pedido) return res.status(404).json({ erro: 'Ordem de separação nao encon
 if (pedido.etapa_separacao !== 'reserva_iniciada') {
 return res.status(400).json({ erro: 'Inicie a reserva antes de bipar' });
 }
-const semM = /^M/i.test(codigo) ? codigo.slice(1) : null;
+const semM = /^#?M/i.test(codigo) ? codigo.replace(/^#?M/i, '') : null; // aceita "#M<sku>" (30/11/2026)
 const { rows: itens } = await pool.query(
 `SELECT ip.id, ip.produto_id, ip.quantidade_x, ip.quantidade_separada, pr.sku, pr.serializado,
 to_jsonb(pr) ->> 'deposito' AS deposito, COALESCE(pr.separado_pelo_almoxarifado, false) AS almox,
