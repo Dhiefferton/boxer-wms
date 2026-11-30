@@ -85,7 +85,7 @@ export default function SeparacaoErp() {
     const [ultimaLeitura, setUltimaLeitura] = useState(null);
     // Alocação em lote no Zen (26/11/2026): progresso/erros do "Alocar no Zen"
     const [alocacao, setAlocacao] = useState(null);
-    const [quantidadeVolume, setQuantidadeVolume] = useState('1');
+    const [quantidadeVolume, setQuantidadeVolume] = useState(''); // 30/11/2026: sem padrão - o operador tem que informar
     const [buscandoOrdem, setBuscandoOrdem] = useState(false);
     // 25/11/2026: card da lista expande pra mostrar os itens e tem o botão de imprimir a OS
     // (mesmo fluxo da tela Imprimir Ordem de Separação).
@@ -218,7 +218,7 @@ export default function SeparacaoErp() {
             setFotos([]);
         }
         setUltimaLeitura(null);
-        setQuantidadeVolume('1');
+        setQuantidadeVolume('');
         api.get(`/separacao-erp/${id}`).then(setPedido).catch((e) => setErro(e.message));
     }
 
@@ -793,7 +793,7 @@ export default function SeparacaoErp() {
 
             {/* 30/11/2026: com peças do almoxarifado dá para tirar (mais) fotos em qualquer etapa da ordem - na etapa
                 da foto vale o quadro próprio dela; depois de finalizar a reserva (volume, romaneio, nota) continua aqui */}
-            {pedido.precisa_duas_vias && proximaAcao && proximaAcao !== 'foto' && (
+            {pedido.precisa_duas_vias && proximaAcao !== 'foto' && (
                 <div className="card" style={{ border: '1px solid #fcd34d', background: 'var(--warning-bg, #fffbeb)', display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <input ref={inputFotoAlmoxRef} type="file" accept="image/*" capture="environment" onChange={tratarFotoAlmox} style={{ display: 'none' }} />
                     <p style={{ fontSize: 13, fontWeight: 600, margin: 0, color: 'var(--warning-text, #92400e)' }}>Foto das peças do almoxarifado</p>
@@ -984,18 +984,23 @@ export default function SeparacaoErp() {
             {proximaAcao === 'definir-volume' && (
                 <>
                     <div className="card">
+                        <p style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Quantos volumes?</p>
                         <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
-                            Quantidade de volumes (fardos) usados para embalar esta ordem de separação
+                            Quantidade de volumes (fardos/caixas) usados para embalar esta ordem de separação
                         </p>
                         <input
                             type="number"
+                            inputMode="numeric"
                             min="1"
+                            placeholder="Digite a quantidade"
+                            autoFocus
                             value={quantidadeVolume}
                             onChange={(e) => setQuantidadeVolume(e.target.value)}
+                            style={{ fontSize: 20 }}
                             disabled={carregando}
                     />
                 </div>
-                <button className="primary" disabled={carregando} onClick={confirmarVolume}>
+                <button className="primary" disabled={carregando || !(Number(quantidadeVolume) >= 1)} onClick={confirmarVolume}>
                     {carregando ? 'Confirmando...' : 'Confirmar quantidade de volume'}
                 </button>
                 </>
