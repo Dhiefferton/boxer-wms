@@ -104,6 +104,36 @@ export default function SeparacaoErp() {
         }
     }
 
+    // Impressão de várias OS de uma vez (30/11/2026): caixas de seleção nos cards + "Imprimir selecionadas".
+    // Usa POST /separacao-erp/imprimir-lote (um PDF só com todas as ordens).
+    const [selecionados, setSelecionados] = useState({});
+    const [imprimindoLote, setImprimindoLote] = useState(false);
+    const [avisoLote, setAvisoLote] = useState(null);
+    function alternarSelecao(id) { setSelecionados((atual) => { const n = { ...atual }; if (n[id]) delete n[id]; else n[id] = true; return n; }); }
+    function imprimirSelecionados(ids) {
+        if (!ids.length) return;
+        const janelaImpressao = window.open('', '_blank');
+        setImprimindoLote(true); setAvisoLote(null);
+        api.post('/separacao-erp/imprimir-lote', { pedidoIds: ids })
+            .then((resultado) => {
+                if (!mostrarImpressao(janelaImpressao, resultado, `${ids.length} ordens de separação`)) {
+                    setAvisoLote('O navegador bloqueou a aba de impressão - permita pop-up pra esse site e tente de novo.');
+                    return;
+                }
+                const agora = new Date().toISOString();
+                const marcados = new Set(ids);
+                setFila((atual) => (atual ? atual.map((x) => (marcados.has(x.id) ? { ...x, impresso_em: agora } : x)) : atual));
+                const semTransp = (resultado.transportadoras || []).filter((t) => t.aplicado === false).map((t) => t.numeroErp);
+                if (semTransp.length) setAvisoLote(`Não deu pra ajustar a transportadora automaticamente em ${semTransp.join(', ')} - confira no Zen antes de despachar.`);
+                setSelecionados({});
+            })
+            .catch((e) => {
+                if (janelaImpressao) janelaImpressao.close();
+                setAvisoLote(e.message || 'Falha ao gerar a impressão');
+            })
+            .finally(() => setImprimindoLote(false));
+    }
+
     function imprimirCard(p) {
         // Aba aberta aqui, dentro do clique, senão o navegador bloqueia como pop-up.
         const janelaImpressao = window.open('', '_blank');
@@ -512,7 +542,7 @@ export default function SeparacaoErp() {
                 <div style={{ display: 'flex', gap: 8 }}>
                     <input
                         type="text"
-                        placeholder="Buscar por número da ordem"
+                        placeholder="Nº da ordem"
                         value={filtro}
                         onChange={(e) => setFiltro(e.target.value)}
                         style={{ flex: 1, minWidth: 0 }}
@@ -523,7 +553,7 @@ export default function SeparacaoErp() {
                         title="Filtrar por perfil de separação"
                         style={{ width: 'auto', maxWidth: '45%', flex: '0 0 auto', fontWeight: filtroPerfil ? 700 : 400 }}
                     >
-                        <option value="">Todos os perfis</option>
+                        <option value="">Perfil: todos</option>
                         {perfisNaFila.map((c) => <option key={c} value={c}>{seloPerfil(c)}</option>)}
                         {filtroPerfil && filtroPerfil !== '__ALMOX__' && !perfisNaFila.includes(filtroPerfil) && (
                             <option value={filtroPerfil}>{seloPerfil(filtroPerfil)}</option>
@@ -531,6 +561,35 @@ export default function SeparacaoErp() {
                         {(temAlmoxNaFila || filtroPerfil === '__ALMOX__') && <option value="__ALMOX__">Almoxarifado</option>}
                     </select>
                 </div>
+
+                {fila !== null && filaFiltrada.length > 0 && (() => {
+                    const idsVisiveis = filaFiltrada.map((p) => p.id);
+                    const marcados = idsVisiveis.filter((id) => selecionados[id]);
+                    const todos = marcados.length === idsVisiveis.length;
+                    return (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, cursor: 'pointer', flex: 1, minWidth: 0 }}>
+                                <input
+                                    type="checkbox"
+                                    checked={todos}
+                                    ref={(el) => { if (el) el.indeterminate = marcados.length > 0 && !todos; }}
+                                    onChange={() => setSelecionados(todos ? {} : Object.fromEntries(idsVisiveis.map((id) => [id, true])))}
+                                    style={{ width: 22, height: 22, minHeight: 0, flex: '0 0 auto' }}
+                                />
+                                {marcados.length ? `${marcados.length} selecionada${marcados.length === 1 ? '' : 's'}` : 'Selecionar todas'}
+                            </label>
+                            <button
+                                className="primary"
+                                style={{ flex: '0 0 auto', width: 'auto', fontSize: 14, padding: '8px 14px', minHeight: 42 }}
+                                disabled={!marcados.length || imprimindoLote}
+                                onClick={() => imprimirSelecionados(marcados)}
+                            >
+                                {imprimindoLote ? 'Gerando...' : `🖨 Imprimir${marcados.length ? ` (${marcados.length})` : ''}`}
+                            </button>
+                        </div>
+                    );
+                })()}
+                {avisoLote && <p style={{ fontSize: 12, color: 'var(--danger, #b91c1c)', margin: 0 }}>{avisoLote}</p>}
 
                 {fila === null && !atualizandoFila && (
                     <p style={{ color: 'var(--text-muted)' }}>Clique em "Atualizar" para carregar as ordens de separação.</p>
@@ -544,9 +603,21 @@ export default function SeparacaoErp() {
 
                 {filaFiltrada.map((p) => (
                     <div key={p.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 0, overflow: 'hidden' }}>
+                    <div style={{ display: 'flex', alignItems: 'stretch' }}>
+                    <label
+                        title="Selecionar para imprimir junto"
+                        style={{ display: 'flex', alignItems: 'flex-start', padding: '16px 0 0 14px', cursor: 'pointer', flex: '0 0 auto' }}
+                    >
+                        <input
+                            type="checkbox"
+                            checked={!!selecionados[p.id]}
+                            onChange={() => alternarSelecao(p.id)}
+                            style={{ width: 22, height: 22, minHeight: 0 }}
+                        />
+                    </label>
                     <button
                         onClick={() => abrirPedido(p.id)}
-                        style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, border: 'none', borderRadius: 0, boxShadow: 'none', width: '100%' }}
+                        style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, border: 'none', borderRadius: 0, boxShadow: 'none', width: '100%', minWidth: 0, paddingLeft: 10 }}
                     >
                         <span style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', width: '100%' }}>
                             <span style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
@@ -569,6 +640,7 @@ export default function SeparacaoErp() {
                             <SeloPerfil codigo={p.perfil_separacao_codigo} temAlmox={p.precisa_duas_vias} />
                         </span>
                     </button>
+                    </div>
                     <div style={{ display: 'flex', gap: 8, padding: '0 16px 12px' }}>
                         <button style={{ flex: 1, fontSize: 14, padding: '8px', minHeight: 42 }} onClick={() => alternarItensCard(p.id)}>
                             {expandidos[p.id] ? '▴ Ocultar itens' : '▾ Ver itens'}
