@@ -74,6 +74,14 @@ async function montarDadosOrdem(numeroErp) {
     ).catch(() => ({ rows: [] }));
     const skusAlmox = new Set(externos.map((r) => texto(r.sku)));
 
+    // Nº do romaneio (outgoingList da ordem no Zen; se não vier, o que o WMS já sincronizou) - 30/11/2026
+    let romaneio = texto(ordem.outgoingList?.id || '');
+    if (!romaneio) {
+        const { rows: rr } = await pool.query(`SELECT outgoing_list_id FROM pedidos WHERE numero_erp = $1 AND outgoing_list_id IS NOT NULL LIMIT 1`, [String(numeroErp)])
+            .catch(() => ({ rows: [] }));
+        romaneio = rr[0] ? texto(rr[0].outgoing_list_id) : '';
+    }
+
     // Endereço no picking cadastrado no produto (máquina ou peça do Almoxarifado).
     const skus = lista(respItens).map((i) => texto(i.productPacking?.product?.code)).filter(Boolean);
     const { rows: enderecos } = await pool.query(
@@ -111,6 +119,7 @@ async function montarDadosOrdem(numeroErp) {
         data: ordem.date,
         perfil: texto(ordem.pickingProfile?.description || ordem.pickingProfile?.code),
         venda: venda ? texto(venda.number ?? venda.code ?? venda.id) : '',
+        romaneio,
         dataVenda: venda?.date || null,
         cliente: texto(cliente?.name || cliente?.fantasyName),
         documento: formatarDocumento(cliente?.documentNumber),
@@ -178,8 +187,9 @@ function desenharDados(doc, o, y) {
         y += 28;
     }
     campo(doc, 'Pedido de venda', o.venda, M, y, col - 8);
-    campo(doc, 'Data da OS', dataBR(o.data), M + col, y, col - 8);
-    campo(doc, 'Perfil de separação', o.perfil, M + col * 2, y, col * 2);
+    campo(doc, 'Romaneio', o.romaneio, M + col, y, col - 8);
+    campo(doc, 'Data da OS', dataBR(o.data), M + col * 2, y, col - 8);
+    campo(doc, 'Perfil de separação', o.perfil, M + col * 3, y, col);
     y += 30;
     campo(doc, 'Cliente', o.cliente, M, y, col * 3 - 8);
     campo(doc, 'CNPJ / CPF', o.documento, M + col * 3, y, col);
