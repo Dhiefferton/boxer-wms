@@ -61,6 +61,8 @@ export default function EntradasManuais() {
     const [mensagemLote, setMensagemLote] = useState(null);
 
     const produtoSelecionadoVertical = produtos.find((p) => p.id === entradaVertical.produtoId);
+    // Peça do almoxarifado (PEC sem serial): a entrada soma na etiqueta mestre da caixa bin (sem pallet/endereço/depósito)
+    const pecaAlmox = !!produtoSelecionadoVertical && !produtoSelecionadoVertical.serializado && String(produtoSelecionadoVertical.deposito || '').toUpperCase() === 'PEC';
 
     // Recarrega o mapa completo de endereços - usado no load inicial
     // e de novo depois de qualquer lançamento (pra os endereços que
@@ -281,7 +283,7 @@ export default function EntradasManuais() {
         setMensagemVertical(null);
         setEtiquetasGeradas(null);
         try {
-            const numero = Number(entradaVertical.numeroPalletes) || 1;
+            const numero = pecaAlmox ? 1 : (Number(entradaVertical.numeroPalletes) || 1);
 
             // Números de série de máquina são sempre gerados pelo
             // próprio backend (sequence numero_serie_recebimento_seq,
@@ -308,14 +310,14 @@ export default function EntradasManuais() {
                     resposta.gerados.flatMap((r) => montarEtiquetasPallet(r, produto, quantidade, deposito))
                 );
             } else {
-                const semEndereco = entradaVertical.paraPulmao || entradaVertical.paraPulmaoTeste;
+                const semEndereco = pecaAlmox || entradaVertical.paraPulmao || entradaVertical.paraPulmaoTeste;
                 const resposta = await api.post('/recebimento/iniciar', {
                     sku: produto.sku,
                     quantidade: Number(quantidade),
                     deposito,
                     enderecoId: semEndereco ? undefined : (entradaVertical.enderecoId || undefined),
-                    paraPulmao: entradaVertical.paraPulmao,
-                    paraPulmaoTeste: entradaVertical.paraPulmaoTeste,
+                    paraPulmao: pecaAlmox ? false : entradaVertical.paraPulmao,
+                    paraPulmaoTeste: pecaAlmox ? false : entradaVertical.paraPulmaoTeste,
                 });
                 setMensagemVertical(resposta.etiquetaMestre
                     ? `Somado na etiqueta mestre #${resposta.etiquetaCodigo} (${resposta.enderecoSugerido}) - saldo agora: ${resposta.saldoEtiqueta}. Não gera etiqueta nova.`
@@ -338,9 +340,10 @@ export default function EntradasManuais() {
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', maxWidth: 480, width: '100%', gap: 16 }}>
                 <div className="card">
-                    <p style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Vertical (armazenagem)</p>
+                    <p style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Vertical (armazenagem) / Peças do almoxarifado</p>
                     <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
-                        Cria um pallet novo direto num endereço livre - o sistema escolhe automaticamente.
+                        Máquina: cria um pallet novo direto num endereço livre - o sistema escolhe automaticamente.
+                        Peça do almoxarifado (PEC, sem serial): soma no saldo da caixa bin.
                     </p>
 
                     <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Produto</label>
@@ -361,6 +364,14 @@ export default function EntradasManuais() {
                         ))}
                     </select>
 
+                    {pecaAlmox ? (
+                        <div style={{ margin: '0 0 12px', padding: '10px 12px', borderRadius: 10, background: 'var(--warning-bg, #fef3c7)', border: '1px solid #fcd34d', fontSize: 12, color: 'var(--warning-text, #92400e)' }}>
+                            <b>Peça do almoxarifado (PEC)</b> — não vai para pallet nem para o vertical: a quantidade soma no saldo da
+                            caixa bin, na etiqueta mestre <b>M{produtoSelecionadoVertical.sku}</b>
+                            {produtoSelecionadoVertical.endereco_picking ? <> (endereço <b>{produtoSelecionadoVertical.endereco_picking}</b>)</> : ''}. Não gera etiqueta nova.
+                        </div>
+                    ) : (
+                    <>
                     <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Depósito</label>
                     <select
                         value={entradaVertical.deposito}
@@ -447,6 +458,9 @@ export default function EntradasManuais() {
                         </p>
                     )}
 
+                    </>
+                    )}
+
                     <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Quantidade</label>
                     <input
                         type="number"
@@ -467,7 +481,7 @@ export default function EntradasManuais() {
                         disabled={lancandoVertical || !entradaVertical.produtoId || !entradaVertical.quantidade}
                         onClick={lancarEntradaVertical}
                     >
-                        {lancandoVertical ? 'Lançando...' : 'Lançar entrada'}
+                        {lancandoVertical ? 'Lançando...' : pecaAlmox ? 'Somar no estoque da peça' : 'Lançar entrada'}
                     </button>
 
                     {mensagemVertical && <p style={{ fontSize: 12, marginTop: 8 }}>{mensagemVertical}</p>}
