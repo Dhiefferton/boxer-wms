@@ -4,6 +4,8 @@
 // 3 do pedido do Dhiefferton, 09/09/2026).
 //
 // REGRAS (nessa ordem de prioridade, combinado com o usuario):
+// 0. (30/11/2026) Perfil com transportadora fixa (SUPORTE -> Correio), logo depois do
+//    "cliente retira" - ver TRANSPORTADORA_POR_PERFIL.
 // 1. Observacao do pedido de venda cita "cliente retira" ou "time
 // boxer entrega" -> transportadora vira "Proprio".
 // 2. Observacao cita o nome de uma transportadora conhecida (ver
@@ -38,6 +40,24 @@
 // ============================================================
 
 const { zenErpGet, zenErpPost } = require('../poller');
+const pool = require('../db');
+
+// Transportadora fixa por perfil de separação (30/11/2026, pedido do Dhiefferton: "todos os
+// pedidos do suporte sempre vão por correio"). Vale antes da tabela por UF e de transportadora
+// citada na observação; só "cliente retira"/"time boxer entrega" (Próprio) continua na frente.
+// O nome é o da pessoa com tag shipping no ZenERP ("Correio", o mesmo que já aparece nos pedidos).
+const TRANSPORTADORA_POR_PERFIL = {
+SUPORTE: 'Correio',
+};
+
+async function perfilDaOrdem(numeroErpPickingOrder) {
+try {
+const { rows } = await pool.query(`SELECT perfil_separacao_codigo FROM pedidos WHERE numero_erp = $1 LIMIT 1`, [String(numeroErpPickingOrder)]);
+return rows[0]?.perfil_separacao_codigo || null;
+} catch {
+return null;
+}
+}
 
 // Estados (UF) atendidos por cada transportadora - arquivo
 // TRANSPORTADORAS.docx, com o ES resolvido como TROCA por padrao.
@@ -101,7 +121,7 @@ const FRASES_ENTREGA_PROPRIA = ['cliente retira', 'time boxer entrega', 'boxer e
 // - nomeBusca e o texto usado pra procurar a pessoa/transportadora no
 // ZenERP (null quando origem = 'sem_regra', ou seja, UF sem
 // mapeamento na tabela).
-function decidirTransportadora(observacaoTexto, uf) {
+function decidirTransportadora(observacaoTexto, uf, perfil = null) {
 const observacaoNormalizada = normalizarTexto(observacaoTexto);
 
 const bateuEntregaPropria = FRASES_ENTREGA_PROPRIA.some((frase) => observacaoNormalizada.includes(frase));
@@ -112,6 +132,11 @@ if (bateuEntregaPropria) {
 // buscando com acento não bate (o filtro do Zen é ilike simples,
 // não normaliza acento).
 return { origem: 'proprio', nomeBusca: 'Proprio' };
+}
+
+const fixaDoPerfil = TRANSPORTADORA_POR_PERFIL[String(perfil || '').trim().toUpperCase()];
+if (fixaDoPerfil) {
+return { origem: 'perfil', nomeBusca: fixaDoPerfil };
 }
 
 const transportadoraCitada = NOMES_TRANSPORTADORA_CONHECIDOS.find((nome) =>
@@ -291,7 +316,7 @@ const clienteNome = extrairClienteNome(venda);
 
 const observacao = venda?.properties?.comments || '';
 const uf = venda?.person?.city?.state?.code || null;
-const decisao = decidirTransportadora(observacao, uf);
+const decisao = decidirTransportadora(observacao, uf, await perfilDaOrdem(numeroErpPickingOrder));
 
 if (decisao.origem === 'sem_regra') {
 console.warn(
@@ -359,4 +384,5 @@ buscarIdVendaVinculada,
 buscarVenda,
 buscarTransportadoraPorNome,
 TABELA_UF_TRANSPORTADORA,
+TRANSPORTADORA_POR_PERFIL,
 };
