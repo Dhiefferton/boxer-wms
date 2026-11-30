@@ -275,6 +275,7 @@ export default function Produtos() {
                                         <th style={{ textAlign: 'left', padding: 10 }}>Descrição</th>
                                         <th style={{ textAlign: 'left', padding: 10 }}>Endereço</th>
                                         {verDeposito && <th style={{ textAlign: 'left', padding: 10 }}>Depósito</th>}
+                                        <th style={{ textAlign: 'right', padding: 10 }} title="Saldo do estoque no WMS (vertical + picking; com serial: unidades em estoque)">Saldo WMS</th>
                                         <th style={{ textAlign: 'right', padding: 10 }}>Mín.</th>
                                         <th style={{ textAlign: 'right', padding: 10 }}>Qtd/Pallet</th>
                                         <th style={{ textAlign: 'center', padding: 10 }}>Serial.</th>
@@ -349,6 +350,13 @@ export default function Produtos() {
                                                     {p.deposito || '—'}
                                                 </td>
                                             )}
+                                            <td
+                                                style={{ padding: 10, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: p.saldo_wms == null ? 'var(--text-muted)' : Number(p.saldo_wms) <= 0 ? 'var(--text-muted)' : Number(p.saldo_wms) < Number(p.estoque_minimo || 0) ? 'var(--danger, #dc2626)' : 'var(--text-primary)' }}
+                                                title={p.saldo_wms_detalhe ? Object.entries(p.saldo_wms_detalhe).map(([k, v]) => `${{ serial: 'Unidades com serial em estoque', picking: 'Picking', vertical: 'Vertical' }[k] || k}: ${Number(v).toLocaleString('pt-BR')}`).join('\n') : 'Saldo indisponível'}
+                                                onClick={() => navigate(`/produtos/${p.id}/editar`)}
+                                            >
+                                                {p.saldo_wms == null ? '—' : Number(p.saldo_wms).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}
+                                            </td>
                                             <td style={{ padding: 10, textAlign: 'right' }} onClick={() => navigate(`/produtos/${p.id}/editar`)}>{p.estoque_minimo}</td>
                                             <td style={{ padding: 10, textAlign: 'right' }} onClick={() => navigate(`/produtos/${p.id}/editar`)}>
                                                 {p.quantidade_por_pallet ?? '—'}
@@ -371,7 +379,7 @@ export default function Produtos() {
                                     ))}
                                     {produtosFiltrados.length === 0 && (
                                         <tr>
-                                            <td colSpan={verDeposito ? 11 : 10} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
+                                            <td colSpan={verDeposito ? 12 : 11} style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>
                                                 Nenhum produto encontrado.
                                             </td>
                                         </tr>

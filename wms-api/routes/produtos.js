@@ -37,16 +37,53 @@ async function gravarDeposito(req, id, deposito) {
     await pool.query(`UPDATE produtos SET deposito = $2 WHERE id = $1`, [id, valor]);
 }
 
+// Saldo do estoque no WMS por produto (30/11/2026, pedido do Dhiefferton - coluna "Saldo WMS" em Produtos):
+//  - com serial: unidades serializadas em estoque (já incluem as que estão em pallet/picking)
+//  - PEC sem serial (Almoxarifado): caixa mestre (picking) + lotes do vertical
+//  - demais: pallets do vertical + picking
+// Cada parte é lida só se a tabela existir; se uma falhar, a coluna vem vazia (não derruba a lista).
+async function saldosWms() {
+    const { rows: tab } = await pool.query(
+        `SELECT to_regclass('pallets_vertical') IS NOT NULL AS pv, to_regclass('unidades_picking') IS NOT NULL AS up,
+                to_regclass('unidades_serializadas') IS NOT NULL AS us, to_regclass('etiquetas_mestre') IS NOT NULL AS em,
+                to_regclass('almox_lotes') IS NOT NULL AS al`);
+    const t = tab[0];
+    const partes = [];
+    if (t.pv) partes.push(`SELECT produto_id, SUM(quantidade) AS q, 'vertical' AS onde FROM pallets_vertical WHERE quantidade > 0 GROUP BY produto_id`);
+    if (t.up) partes.push(`SELECT produto_id, SUM(quantidade) AS q, 'picking' AS onde FROM unidades_picking WHERE quantidade > 0 GROUP BY produto_id`);
+    if (t.us) partes.push(`SELECT produto_id, COUNT(*) AS q, 'serial' AS onde FROM unidades_serializadas WHERE status = 'em_estoque' GROUP BY produto_id`);
+    if (t.em) partes.push(`SELECT produto_id, SUM(quantidade) AS q, 'mestre' AS onde FROM etiquetas_mestre WHERE quantidade > 0 GROUP BY produto_id`);
+    if (t.al) partes.push(`SELECT produto_id, SUM(quantidade) AS q, 'lotes' AS onde FROM almox_lotes WHERE quantidade > 0 AND produto_id IS NOT NULL GROUP BY produto_id`);
+    const mapa = new Map();
+    if (!partes.length) return mapa;
+    const { rows } = await pool.query(partes.join(' UNION ALL '));
+    for (const r of rows) {
+        const o = mapa.get(r.produto_id) || {};
+        o[r.onde] = Number(r.q) || 0;
+        mapa.set(r.produto_id, o);
+    }
+    return mapa;
+}
+function saldoDoProduto(p, o = {}) {
+    if (p.serializado) return { total: o.serial || 0, detalhe: { serial: o.serial || 0 } };
+    if (String(p.deposito || '').toUpperCase() === 'PEC') {
+        return { total: (o.mestre || 0) + (o.lotes || 0), detalhe: { picking: o.mestre || 0, vertical: o.lotes || 0 } };
+    }
+    return { total: (o.vertical || 0) + (o.picking || 0), detalhe: { vertical: o.vertical || 0, picking: o.picking || 0 } };
+}
+
 // GET /produtos
 router.get('/', async (req, res) => {
     try {
         await garantirEnderecoPicking();
+        const saldos = await saldosWms().catch((e) => { console.error('[produtos] saldo WMS:', e.message); return null; });
         const { rows } = await pool.query(
             `SELECT id, sku, descricao, codigo_barras, estoque_minimo, estoque_maximo, quantidade_por_pallet, serializado, criado_em,
                     comprimento_cm, largura_cm, altura_cm, peso_kg, lastro_manual_pallet, camadas_manual_pallet,
                     permite_camada_deitada, altura_deitada_cm, lastro_deitado, separado_pelo_almoxarifado, endereco_picking, deposito
              FROM produtos WHERE ativo = true ORDER BY sku`
         );
+        if (saldos) for (const p of rows) { const sd = saldoDoProduto(p, saldos.get(p.id)); p.saldo_wms = sd.total; p.saldo_wms_detalhe = sd.detalhe; }
         res.json(rows);
     } catch (erro) {
         console.error(erro);
