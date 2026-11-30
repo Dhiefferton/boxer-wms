@@ -4,7 +4,7 @@
 // 3 do pedido do Dhiefferton, 09/09/2026).
 //
 // REGRAS (nessa ordem de prioridade, combinado com o usuario):
-// 0. (30/11/2026) Perfil com transportadora fixa (SUPORTE -> Correio), logo depois do
+// 0. (30/11/2026) Perfil com transportadora fixa (SUPORTE e LOJINHA -> Correio), logo depois do
 //    "cliente retira" - ver TRANSPORTADORA_POR_PERFIL.
 // 1. Observacao do pedido de venda cita "cliente retira" ou "time
 // boxer entrega" -> transportadora vira "Proprio".
@@ -48,6 +48,7 @@ const pool = require('../db');
 // O nome é o da pessoa com tag shipping no ZenERP ("Correio", o mesmo que já aparece nos pedidos).
 const TRANSPORTADORA_POR_PERFIL = {
 SUPORTE: 'Correio',
+LOJINHA: 'Correio', // 30/11/2026: Lojinha também é sempre Correio
 };
 
 async function perfilDaOrdem(numeroErpPickingOrder) {
