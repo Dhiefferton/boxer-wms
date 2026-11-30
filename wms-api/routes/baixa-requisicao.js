@@ -91,11 +91,29 @@ async function origemDoProduto(produto, unidadeId, req) {
 // Aloca `qtd` unidades do SKU na reserva, a partir de linhas livres do endereço. Confere pelo total reservado.
 async function alocarQuantidade(reservaId, sku, filtro, qtd) {
     const antes = await reservadoNoZen(reservaId, sku);
-    const linhas = lista(await zenErpGet('/material/stock', {
+    let linhas = lista(await zenErpGet('/material/stock', {
         q: `reservation.id==0;${filtro};type==REGULAR;productPacking.product.code=='${sku}'`, max: 100,
     }));
-    const livre = linhas.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
-    if (livre < qtd) throw Object.assign(new Error(`Sem saldo livre suficiente no Zen (${livre} livre(s) para ${qtd})`), { status: 409 });
+    let livre = linhas.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+    if (livre < qtd) {
+        // 30/11/2026: peça do almoxarifado com saldo em outro endereço do almoxarifado (PE...) que não o do
+        // cadastro - usa as linhas livres desses endereços também (primeiro o do cadastro), e se ainda não der,
+        // diz onde está o saldo livre do SKU no Zen.
+        const todas = lista(await zenErpGet('/material/stock', {
+            q: `reservation.id==0;type==REGULAR;productPacking.product.code=='${sku}'`, max: 500,
+        }));
+        const vistos = new Set(linhas.map((l) => l.id));
+        const extrasPe = /address\.code==/.test(filtro)
+            ? todas.filter((l) => !vistos.has(l.id) && /^PE/i.test(String(l.address?.code || ''))) : [];
+        linhas = [...linhas, ...extrasPe];
+        livre = linhas.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+        if (livre < qtd) {
+            const porEndereco = new Map();
+            for (const l of todas) { const c = l.address?.code || '?'; porEndereco.set(c, (porEndereco.get(c) || 0) + Number(l.quantity || 0)); }
+            const onde = porEndereco.size ? ` - livre no Zen: ${[...porEndereco].map(([c, q]) => `${c} ${q}`).join(', ')}` : ' - nenhuma linha livre desse SKU no Zen';
+            throw Object.assign(new Error(`Sem saldo livre suficiente no Zen (${livre} livre(s) para ${qtd})${onde}`), { status: 409 });
+        }
+    }
     let alocado = 0;
     let ultimaLinha = null;
     for (const linha of linhas) {
