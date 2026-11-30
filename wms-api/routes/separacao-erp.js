@@ -1831,10 +1831,10 @@ if (tentativa.pendentes > 0) {
 return res.status(409).json({ erro: `Ainda há ${tentativa.pendentes} unidade(s) bipada(s) aguardando alocação no ZenERP. Use "Alocar no Zen" e tente de novo.`, alocacao: tentativa });
 }
 }
-// perfil "só reserva" (ex.: ORCAMENTO): foto opcional - MENOS quando o pedido tem peça do
-// almoxarifado (30/11/2026, pedido do Dhiefferton: foto das peças antes de finalizar)
+// perfil "só reserva" (Lojinha, Suporte, Orçamento): foto opcional, mesmo com peça do almoxarifado
+// (30/11/2026: a trava da foto das peças foi tirada desses perfis a pedido do Dhiefferton)
 const semFoto = !pedido.fotos_separacao_base64 || pedido.fotos_separacao_base64.length === 0;
-if (semFoto && (pedido.fluxo !== 'so_reserva' || pedido.precisa_duas_vias)) {
+if (semFoto && pedido.fluxo !== 'so_reserva') {
 return res.status(400).json({ erro: pedido.precisa_duas_vias
 ? 'Precisa tirar a foto das peças do almoxarifado antes de finalizar a reserva'
 : 'Precisa tirar a foto de comprovacao antes de finalizar a reserva' });
