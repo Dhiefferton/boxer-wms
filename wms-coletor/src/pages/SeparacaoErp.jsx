@@ -71,6 +71,9 @@ export default function SeparacaoErp() {
     const navigate = useNavigate();
     const [fila, setFila] = useState(null);
     const [filtro, setFiltro] = useState('');
+    // Filtro por perfil de separação (Expedição, Baixa de estoque, Almoxarifado…): fica lembrado no coletor
+    const [filtroPerfil, setFiltroPerfilState] = useState(() => { try { return localStorage.getItem('sep_filtro_perfil') || ''; } catch { return ''; } });
+    const setFiltroPerfil = (v) => { setFiltroPerfilState(v); try { localStorage.setItem('sep_filtro_perfil', v); } catch { /* sem storage */ } };
     const [pedido, setPedido] = useState(null);
     const [carregando, setCarregando] = useState(false);
     const [atualizandoFila, setAtualizandoFila] = useState(false);
@@ -476,8 +479,17 @@ export default function SeparacaoErp() {
     // de busca por numero do pedido.
     // ------------------------------------------------------------
     if (!pedido) {
+        // Opções do filtro de perfil: os perfis que aparecem na fila + "Almoxarifado" (pedidos com peças do almoxarifado)
+        const perfisNaFila = [...new Set((fila || []).map((p) => p.perfil_separacao_codigo).filter(Boolean))]
+            .sort((a, b) => (seloPerfil(a) || '').localeCompare(seloPerfil(b) || ''));
+        const temAlmoxNaFila = (fila || []).some((p) => p.precisa_duas_vias);
+        const passaPerfil = (p) => {
+            if (!filtroPerfil) return true;
+            if (filtroPerfil === '__ALMOX__') return !!p.precisa_duas_vias;
+            return p.perfil_separacao_codigo === filtroPerfil;
+        };
         const filaFiltrada = fila
-            ? fila.filter((p) => p.numero_erp.toLowerCase().includes(filtro.trim().toLowerCase()))
+            ? fila.filter((p) => p.numero_erp.toLowerCase().includes(filtro.trim().toLowerCase()) && passaPerfil(p))
             : [];
 
         return (
@@ -497,12 +509,28 @@ export default function SeparacaoErp() {
                 <BipagemInput label="Bipar QR da ordem de separação" onBipar={biparOrdem} />
                 {buscandoOrdem && <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Procurando ordem...</p>}
 
-                <input
-                    type="text"
-                    placeholder="Buscar por número da ordem de separação"
-                    value={filtro}
-                    onChange={(e) => setFiltro(e.target.value)}
-                />
+                <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                        type="text"
+                        placeholder="Buscar por número da ordem"
+                        value={filtro}
+                        onChange={(e) => setFiltro(e.target.value)}
+                        style={{ flex: 1, minWidth: 0 }}
+                    />
+                    <select
+                        value={filtroPerfil}
+                        onChange={(e) => setFiltroPerfil(e.target.value)}
+                        title="Filtrar por perfil de separação"
+                        style={{ width: 'auto', maxWidth: '45%', flex: '0 0 auto', fontWeight: filtroPerfil ? 700 : 400 }}
+                    >
+                        <option value="">Todos os perfis</option>
+                        {perfisNaFila.map((c) => <option key={c} value={c}>{seloPerfil(c)}</option>)}
+                        {filtroPerfil && filtroPerfil !== '__ALMOX__' && !perfisNaFila.includes(filtroPerfil) && (
+                            <option value={filtroPerfil}>{seloPerfil(filtroPerfil)}</option>
+                        )}
+                        {(temAlmoxNaFila || filtroPerfil === '__ALMOX__') && <option value="__ALMOX__">Almoxarifado</option>}
+                    </select>
+                </div>
 
                 {fila === null && !atualizandoFila && (
                     <p style={{ color: 'var(--text-muted)' }}>Clique em "Atualizar" para carregar as ordens de separação.</p>
@@ -510,7 +538,7 @@ export default function SeparacaoErp() {
 
                 {fila !== null && filaFiltrada.length === 0 && (
                     <p style={{ color: 'var(--text-muted)' }}>
-                        {fila.length === 0 ? 'Nenhuma ordem de separação pendente.' : 'Nenhuma ordem de separação encontrada com essa busca.'}
+                        {fila.length === 0 ? 'Nenhuma ordem de separação pendente.' : filtroPerfil ? 'Nenhuma ordem de separação com esse perfil/busca.' : 'Nenhuma ordem de separação encontrada com essa busca.'}
                     </p>
                 )}
 
