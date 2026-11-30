@@ -381,6 +381,39 @@ export default function SeparacaoErp() {
         }
     }
 
+    // Alocação automática (30/11/2026, pedido do Dhiefferton: "isso tem que ser automático"): com tudo
+    // bipado e unidade aguardando alocação no Zen, o coletor aloca sozinho - ao abrir a ordem, depois de
+    // recarregar a tela, ou de novo depois de uma falha (até 3 tentativas, 10 s entre elas). O botão
+    // "Alocar no Zen" só fica como plano B quando as tentativas automáticas acabam.
+    const autoAlocRef = useRef({ pedidoId: null, tentativas: 0, timer: null });
+    const [, setAutoTick] = useState(0); // só pra redesenhar quando agenda/dispara a tentativa automática
+    useEffect(() => {
+        const ctl = autoAlocRef.current;
+        if (!pedido || pedido.id !== ctl.pedidoId) {
+            clearTimeout(ctl.timer);
+            autoAlocRef.current = { pedidoId: pedido?.id ?? null, tentativas: 0, timer: null };
+        }
+        if (!pedido || ETAPA_PROXIMA_ACAO[pedido.etapa_separacao] !== 'alocar-estoque') return undefined;
+        if (alocacao?.rodando) return undefined;
+        const pendentes = alocacao ? alocacao.pendentes : pedido.alocacoes_pendentes;
+        if (!(Number(pendentes) > 0)) return undefined;
+        const tudoBipado = Array.isArray(itens) && itens.length > 0
+            && itens.every((i) => Number(i.quantidade_separada) >= Number(i.quantidade_x));
+        if (!tudoBipado) return undefined;
+        const c = autoAlocRef.current;
+        if (c.tentativas >= 3 || c.timer) return undefined;
+        const espera = c.tentativas === 0 ? 300 : 10000;
+        c.timer = setTimeout(() => {
+            c.timer = null;
+            c.tentativas += 1;
+            setAutoTick((n) => n + 1);
+            alocarNoZen(pedido.id);
+        }, espera);
+        setAutoTick((n) => n + 1);
+        return undefined;
+    }, [pedido, itens, alocacao]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => () => clearTimeout(autoAlocRef.current.timer), []);
+
     function abrirCamera() {
         inputFotoRef.current?.click();
     }
@@ -787,8 +820,11 @@ export default function SeparacaoErp() {
                                     {alocacao.erros.slice(0, 6).map((e, i) => <li key={i}>{e}</li>)}
                                 </ul>
                             )}
-                            {!alocacao?.rodando && (
-                                <button className="primary" style={{ width: '100%', marginTop: 8 }} onClick={() => alocarNoZen(pedido.id)}>
+                            {!alocacao?.rodando && autoAlocRef.current.timer && (
+                                <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0 0' }}>Tentando de novo automaticamente...</p>
+                            )}
+                            {!alocacao?.rodando && !autoAlocRef.current.timer && (
+                                <button className="primary" style={{ width: '100%', marginTop: 8 }} onClick={() => { autoAlocRef.current.tentativas = 0; alocarNoZen(pedido.id); }}>
                                     Alocar no Zen
                                 </button>
                             )}
