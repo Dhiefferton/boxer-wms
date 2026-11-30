@@ -863,6 +863,17 @@ console.warn(`[separacao] nao consegui importar a ordem ${numeroErp} do Zen:`, e
 }
 }
 if (rows.length === 0) {
+// 30/11/2026: ordem já concluída (no WMS ou direto no Zen) com peças do almoxarifado, dos últimos 15 dias:
+// abre só para consulta e para acrescentar fotos das peças - nenhum passo do Zen é refeito.
+const { rows: concluida } = await pool.query(
+`SELECT p.id, p.numero_erp, p.etapa_separacao, p.reservation_id FROM pedidos p
+WHERE p.numero_erp = $1
+AND p.etapa_separacao IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp')
+AND p.criado_em >= now() - interval '15 days'
+AND EXISTS (SELECT 1 FROM itens_pedido ip LEFT JOIN produtos pr ON pr.id = ip.produto_id
+WHERE ip.pedido_id = p.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pelo_almoxarifado, false)))
+LIMIT 1`, [numeroErp]);
+if (concluida[0]) return res.json({ ...concluida[0], somente_fotos: true });
 return res.status(404).json({ erro: `Ordem de separação ${numeroErp} não encontrada na fila (já concluída ou número incorreto)` });
 }
 

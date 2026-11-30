@@ -1023,8 +1023,10 @@ export default function SeparacaoErp() {
                 </div>
             )}
 
-            {!proximaAcao && (pedido.etapa_separacao === 'nota_liberada' || pedido.etapa_separacao === 'concluido_no_erp') && (
-                <p style={{ fontSize: 13, color: 'var(--success-text)' }}>Separação concluída!</p>
+            {!proximaAcao && ['nota_liberada', 'concluido_no_erp', 'processado_externamente', 'embarque_liberado'].includes(pedido.etapa_separacao) && (
+                <p style={{ fontSize: 13, color: 'var(--success-text)' }}>
+                    Separação concluída!{pedido.precisa_duas_vias ? ' Dá para acrescentar fotos das peças no quadro acima.' : ''}
+                </p>
             )}
 
             {erro && <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>{erro}</p>}
