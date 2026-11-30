@@ -29,6 +29,7 @@ import PerfisSeparacao from './pages/PerfisSeparacao.jsx';
 import CargaAlmoxarifado from './pages/CargaAlmoxarifado.jsx';
 import Acessos from './pages/Acessos.jsx';
 import OrdensProducao from './pages/OrdensProducao.jsx';
+import Envios from './pages/Envios.jsx';
 
 function ConteudoApp() {
     const { colaborador, carregando, flag } = useAuth();
@@ -154,6 +155,14 @@ function ConteudoApp() {
                 element={
                     <RotaProtegida permissao="dash.ordens_producao">
                         <OrdensProducao />
+                    </RotaProtegida>
+                }
+            />
+            <Route
+                path="/envios"
+                element={
+                    <RotaProtegida permissao="dash.envios">
+                        <Envios />
                     </RotaProtegida>
                 }
             />

@@ -1,0 +1,202 @@
+// ============================================================
+// lib/impressaoEnvio.js - minuta do envio (A4 paisagem) e etiquetas
+// de volume (térmica 10x5), modelo próprio do WMS (30/11/2026).
+// Abre uma janela só com o documento e chama a impressão dela -
+// não depende do CSS do dashboard.
+// ============================================================
+import JsBarcode from 'jsbarcode';
+import logoBoxer from '../assets/logo-boxer.svg';
+
+export const REMETENTE = {
+    nome: 'Tekweld Importação e Comércio de Máquinas Industriais Ltda',
+    cnpj: '13.881.630/0001-64',
+    ie: '482.137.383.117',
+    endereco: 'Rua Alvino Cristo, 36, Parque Industrial Experts, Nova Odessa - SP',
+    telefone: '(19) 3469-1876',
+};
+
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const num = (v, casas = 3) => (v == null || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas }));
+const moeda = (v) => (v == null || v === '' ? '—' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+const dataBr = (v) => (v ? new Date(v).toLocaleDateString('pt-BR') : '');
+const dataHoraBr = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '');
+export const numeroEnvio = (id) => String(id).padStart(6, '0');
+
+function codigoBarras(texto, opcoes = {}) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    JsBarcode(svg, texto, { format: 'CODE128', displayValue: false, margin: 0, height: 40, width: 1.6, ...opcoes });
+    svg.setAttribute('preserveAspectRatio', 'none');
+    return svg.outerHTML;
+}
+
+export function documentoHtml(titulo, css, corpo) {
+    return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>${css}</style></head><body>${corpo}</body></html>`;
+}
+
+// window.__envioPreview (só para teste): devolve o HTML em vez de abrir a janela
+function abrirEImprimir(titulo, css, corpo) {
+    if (window.__envioPreview) { window.__envioPreview(documentoHtml(titulo, css, corpo)); return; }
+    const janela = window.open('', '_blank', 'width=1100,height=800');
+    if (!janela) {
+        alert('O navegador bloqueou a janela de impressão. Libere pop-ups para o WMS e tente de novo.');
+        return;
+    }
+    janela.document.open();
+    janela.document.write(documentoHtml(titulo, css, corpo));
+    janela.document.close();
+    const imagens = Array.from(janela.document.images);
+    Promise.all(imagens.map((img) => (img.complete ? null : new Promise((r) => { img.onload = r; img.onerror = r; }))))
+        .then(() => setTimeout(() => { janela.focus(); janela.print(); }, 150));
+}
+
+const logoUrl = () => new URL(logoBoxer, window.location.href).href;
+
+// Linhas de volume: uma etiqueta por volume de cada ordem
+export function totaisEnvio(envio) {
+    const ps = envio.pedidos || [];
+    const soma = (campo) => ps.reduce((t, p) => t + (Number(p[campo]) || 0), 0);
+    return { ordens: ps.length, volumes: soma('volumes'), pesoLiquido: soma('peso_liquido'), pesoBruto: soma('peso_bruto'), valor: soma('valor') };
+}
+
+// ------------------------------------------------------------
+// Minuta (A4 paisagem)
+// ------------------------------------------------------------
+const CSS_MINUTA = `
+@page { size: A4 landscape; margin: 10mm; }
+* { box-sizing: border-box; }
+body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; font-size: 11px; }
+.topo { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #1d3fd6; padding-bottom: 6px; margin-bottom: 8px; }
+.topo img { height: 34px; }
+.titulo { text-align: center; flex: 1; }
+.titulo h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+.titulo p { margin: 2px 0 0; color: #555; font-size: 11px; }
+.cod { text-align: right; width: 230px; }
+.cod svg { width: 220px; height: 38px; }
+.cod div { font-weight: 700; font-size: 12px; letter-spacing: 1px; }
+.blocos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+.bloco { border: 1px solid #999; border-radius: 4px; padding: 5px 8px; }
+.bloco h3 { margin: 0 0 3px; font-size: 10px; text-transform: uppercase; color: #1d3fd6; letter-spacing: .5px; }
+.bloco .nome { font-weight: 700; font-size: 13px; }
+.bloco .linha { color: #333; margin-top: 1px; }
+.info { display: flex; gap: 18px; margin-bottom: 8px; font-size: 11px; }
+.info b { font-size: 12px; }
+table { width: 100%; border-collapse: collapse; }
+th { background: #eef1fb; text-align: left; font-size: 10px; text-transform: uppercase; padding: 5px 4px; border-bottom: 2px solid #1d3fd6; }
+td { padding: 4px; border-bottom: 1px solid #ddd; vertical-align: top; }
+tr { page-break-inside: avoid; }
+.n { text-align: right; white-space: nowrap; }
+.c { text-align: center; }
+.nf { font-weight: 700; font-size: 12px; white-space: nowrap; }
+tfoot td { font-weight: 700; border-top: 2px solid #111; border-bottom: none; background: #f6f7fb; }
+.aviso { color: #b45309; font-size: 9px; }
+.controle { display: grid; grid-template-columns: 1.4fr 0.8fr 0.8fr 1fr; gap: 8px; margin-top: 14px; page-break-inside: avoid; }
+.campo { border: 1px solid #999; border-radius: 4px; padding: 4px 8px; min-height: 40px; }
+.campo span { display: block; font-size: 9px; text-transform: uppercase; color: #555; font-weight: 700; }
+.campo b { display: block; font-size: 12px; margin-top: 3px; }
+.assinaturas { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 34px; page-break-inside: avoid; }
+.assinaturas div { border-top: 1px solid #111; text-align: center; padding-top: 3px; font-size: 10px; }
+.rodape { margin-top: 10px; font-size: 9px; color: #777; text-align: right; }
+`;
+
+export function imprimirMinuta(envio) {
+    const t = totaisEnvio(envio);
+    const numero = numeroEnvio(envio.id);
+    const linhas = (envio.pedidos || []).map((p, i) => `
+        <tr>
+            <td class="c">${i + 1}</td>
+            <td class="nf">${esc(p.nf_numero || '—')}${p.nota_erro ? `<div class="aviso">${esc(p.nota_erro)}</div>` : ''}</td>
+            <td>${esc(p.numero_erp)}</td>
+            <td>${esc(p.cliente_nome)}</td>
+            <td>${esc(p.cidade || '—')}</td>
+            <td class="c">${esc(p.uf || '')}</td>
+            <td class="n">${p.volumes ?? '—'}</td>
+            <td class="n">${num(p.peso_liquido)}</td>
+            <td class="n">${num(p.peso_bruto)}</td>
+            <td class="n">${moeda(p.valor)}</td>
+            <td>${esc(p.redespacho || '')}</td>
+        </tr>`).join('');
+    const corpo = `
+        <div class="topo">
+            <img src="${logoUrl()}" alt="Boxer">
+            <div class="titulo"><h1>MINUTA DE EMBARQUE Nº ${numero}</h1><p>Criada em ${dataHoraBr(envio.criado_em)}${envio.criado_por ? ` por ${esc(envio.criado_por)}` : ''}</p></div>
+            <div class="cod">${codigoBarras(`ENV${numero}`)}<div>ENV${numero}</div></div>
+        </div>
+        <div class="blocos">
+            <div class="bloco"><h3>Remetente</h3><div class="nome">${esc(REMETENTE.nome)}</div>
+                <div class="linha">CNPJ ${REMETENTE.cnpj} · IE ${REMETENTE.ie}</div>
+                <div class="linha">${esc(REMETENTE.endereco)} · ${REMETENTE.telefone}</div></div>
+            <div class="bloco"><h3>Transportadora</h3><div class="nome">${esc(envio.transportadora_nome)}</div>
+                ${envio.observacao ? `<div class="linha">${esc(envio.observacao)}</div>` : ''}</div>
+        </div>
+        <div class="info">
+            <span>Notas: <b>${t.ordens}</b></span><span>Volumes: <b>${t.volumes}</b></span>
+            <span>Peso bruto: <b>${num(t.pesoBruto)} kg</b></span><span>Valor total: <b>${moeda(t.valor)}</b></span>
+            <span>Status: <b>${envio.status === 'saiu' ? 'Saiu' : envio.status === 'cancelado' ? 'Cancelado' : 'Aberto'}</b></span>
+        </div>
+        <table>
+            <thead><tr><th class="c">#</th><th>Nota fiscal</th><th>Ordem</th><th>Cliente</th><th>Cidade</th><th class="c">UF</th>
+                <th class="n">Volumes</th><th class="n">Peso líq. (kg)</th><th class="n">Peso bruto (kg)</th><th class="n">Valor</th><th>Redespacho</th></tr></thead>
+            <tbody>${linhas}</tbody>
+            <tfoot><tr><td colspan="6">${t.ordens} nota(s)</td><td class="n">${t.volumes}</td><td class="n">${num(t.pesoLiquido)}</td>
+                <td class="n">${num(t.pesoBruto)}</td><td class="n">${moeda(t.valor)}</td><td></td></tr></tfoot>
+        </table>
+        <div class="controle">
+            <div class="campo"><span>Motorista</span><b>${esc(envio.motorista_nome || '')}</b></div>
+            <div class="campo"><span>Placa</span><b>${esc(envio.placa || '')}</b></div>
+            <div class="campo"><span>Coleta</span><b>${esc(envio.coleta || '')}</b></div>
+            <div class="campo"><span>Data da saída</span><b>${dataHoraBr(envio.data_saida)}</b></div>
+        </div>
+        <div class="assinaturas"><div>Assinatura do motorista (recebi os ${t.volumes} volumes acima)</div><div>Conferente Boxer</div></div>
+        <div class="rodape">Boxer WMS · impresso em ${dataHoraBr(new Date())}</div>`;
+    abrirEImprimir(`Minuta ${numero}`, CSS_MINUTA, corpo);
+}
+
+// ------------------------------------------------------------
+// Etiquetas de volume (térmica 10x5, uma por volume)
+// ------------------------------------------------------------
+const CSS_ETIQUETA = `
+@page { size: 10cm 5cm; margin: 0; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
+.etq { width: 10cm; height: 5cm; padding: 2mm 3mm; overflow: hidden; display: flex; flex-direction: column; page-break-after: always; break-after: page; }
+.etq:last-child { page-break-after: auto; break-after: auto; }
+.l1 { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5px solid #000; padding-bottom: 1mm; }
+.l1 img { height: 5mm; }
+.l1 .env { font-size: 9px; font-weight: 700; }
+.l1 .transp { font-size: 9px; font-weight: 700; max-width: 5.2cm; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cliente { font-size: 12px; font-weight: 700; margin-top: 1mm; line-height: 1.15; max-height: 2.9em; overflow: hidden; }
+.cidade { font-size: 13px; font-weight: 700; margin-top: .5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meio { display: flex; align-items: flex-end; justify-content: space-between; margin-top: auto; }
+.docs { font-size: 10px; line-height: 1.3; }
+.docs b { font-size: 15px; }
+.vol { text-align: right; line-height: 1; }
+.vol span { display: block; font-size: 8px; font-weight: 700; letter-spacing: .5px; }
+.vol b { font-size: 26px; }
+.barras { margin-top: 1mm; height: 9mm; }
+.barras svg { width: 100%; height: 9mm; }
+`;
+
+export function imprimirEtiquetas(envio, apenasPedidoId = null) {
+    const numero = numeroEnvio(envio.id);
+    const etiquetas = [];
+    for (const p of envio.pedidos || []) {
+        if (apenasPedidoId && p.pedido_id !== apenasPedidoId) continue;
+        const total = Math.max(1, Number(p.volumes) || 1);
+        for (let v = 1; v <= total; v++) {
+            const codigo = `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;
+            etiquetas.push(`
+                <div class="etq">
+                    <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="transp">${esc(envio.transportadora_nome)}</span></div>
+                    <div class="cliente">${esc(p.cliente_nome)}</div>
+                    <div class="cidade">${esc(p.cidade || '')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
+                    <div class="meio">
+                        <div class="docs">NF <b>${esc(p.nf_numero || '—')}</b><br>Ordem ${esc(p.numero_erp)}</div>
+                        <div class="vol"><span>VOLUME</span><b>${v}/${total}</b></div>
+                    </div>
+                    <div class="barras">${codigoBarras(codigo, { height: 34, width: 1.4 })}</div>
+                </div>`);
+        }
+    }
+    if (!etiquetas.length) { alert('Nenhum volume para imprimir.'); return; }
+    abrirEImprimir(`Etiquetas envio ${numero}`, CSS_ETIQUETA, etiquetas.join(''));
+}

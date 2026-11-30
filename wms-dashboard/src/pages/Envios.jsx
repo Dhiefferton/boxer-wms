@@ -1,0 +1,345 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send } from 'lucide-react';
+import { api } from '../api.js';
+import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
+import { imprimirMinuta, imprimirEtiquetas, totaisEnvio, numeroEnvio } from '../lib/impressaoEnvio.js';
+
+// ============================================================
+// Envios (30/11/2026) - minuta de embarque própria do WMS.
+// "Montar envio": ordens já faturadas (romaneio/nota), agrupadas por
+// transportadora; marca as ordens e cria o envio. Na tela do envio:
+// imprimir minuta (A4) e etiquetas de volume (10x5), acrescentar/tirar
+// ordens, reler as notas no Zen, registrar a saída, cancelar.
+// Nada é gravado no Zen.
+// ============================================================
+
+const STATUS = {
+    aberto: { classe: 'accent', texto: 'Aberto' },
+    saiu: { classe: 'success', texto: 'Saiu' },
+    cancelado: { classe: 'neutro', texto: 'Cancelado' },
+};
+const moeda = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const kg = (v) => (v == null ? '—' : `${Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}`);
+const dataHora = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '');
+
+export default function Envios() {
+    useDefinirTitulo('Envios');
+    const [aba, setAba] = useState('montar');
+    const [envioId, setEnvioId] = useState(null);
+
+    if (envioId) return <DetalheEnvio id={envioId} voltar={() => setEnvioId(null)} />;
+    return (
+        <div>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+                <button className={aba === 'montar' ? 'primary' : ''} onClick={() => setAba('montar')}><Plus size={14} /> Montar envio</button>
+                <button className={aba === 'lista' ? 'primary' : ''} onClick={() => setAba('lista')}><Truck size={14} /> Envios</button>
+            </div>
+            {aba === 'montar' ? <MontarEnvio abrir={setEnvioId} /> : <ListaEnvios abrir={setEnvioId} />}
+        </div>
+    );
+}
+
+// ------------------------------------------------------------
+function MontarEnvio({ abrir }) {
+    const [ordens, setOrdens] = useState(null);
+    const [erro, setErro] = useState(null);
+    const [transp, setTransp] = useState('');
+    const [marcadas, setMarcadas] = useState(new Set());
+    const [busca, setBusca] = useState('');
+    const [criando, setCriando] = useState(false);
+
+    function carregar() {
+        setOrdens(null);
+        setErro(null);
+        api.get('/envios/disponiveis').then(setOrdens).catch((e) => { setErro(e.message); setOrdens([]); });
+    }
+    useEffect(carregar, []);
+
+    const porTransp = useMemo(() => {
+        const m = new Map();
+        (ordens || []).forEach((o) => { if (!m.has(o.transportadora_nome)) m.set(o.transportadora_nome, []); m.get(o.transportadora_nome).push(o); });
+        return [...m.entries()].sort((a, b) => b[1].length - a[1].length);
+    }, [ordens]);
+    useEffect(() => { if (!transp && porTransp.length) setTransp(porTransp[0][0]); }, [porTransp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const lista = useMemo(() => {
+        const t = busca.trim().toLowerCase();
+        return (porTransp.find(([n]) => n === transp)?.[1] || [])
+            .filter((o) => !t || String(o.numero_erp).includes(t) || String(o.cliente_nome || '').toLowerCase().includes(t));
+    }, [porTransp, transp, busca]);
+    const todasMarcadas = lista.length > 0 && lista.every((o) => marcadas.has(o.id));
+    const volumesMarcados = (ordens || []).filter((o) => marcadas.has(o.id)).reduce((t, o) => t + (o.volumes || 0), 0);
+
+    function alternar(id) {
+        setMarcadas((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+    }
+    function trocarTransp(nome) { setTransp(nome); setMarcadas(new Set()); }
+
+    async function criar() {
+        if (!marcadas.size) return;
+        setCriando(true);
+        setErro(null);
+        try {
+            const envio = await api.post('/envios', { transportadora: transp, pedidoIds: [...marcadas] });
+            abrir(envio.id);
+        } catch (e) {
+            setErro(e.message);
+        } finally {
+            setCriando(false);
+        }
+    }
+
+    return (
+        <div>
+            {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
+            {ordens === null ? <p>Carregando ordens faturadas...</p> : porTransp.length === 0 ? (
+                <div className="card">
+                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada fora de envio nos últimos 30 dias.</p>
+                    <button style={{ marginTop: 10 }} onClick={carregar}><RotateCw size={14} /> Atualizar</button>
+                </div>
+            ) : (
+                <>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                        {porTransp.map(([nome, os]) => (
+                            <button key={nome} className={nome === transp ? 'primary' : ''} onClick={() => trocarTransp(nome)}>
+                                {nome} <span className="badge neutro" style={{ marginLeft: 6 }}>{os.length}</span>
+                            </button>
+                        ))}
+                        <button onClick={carregar} title="Atualizar"><RotateCw size={14} /></button>
+                    </div>
+                    <div className="card" style={{ padding: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                                <input type="checkbox" checked={todasMarcadas} onChange={() => setMarcadas((s) => {
+                                    const n = new Set(s);
+                                    lista.forEach((o) => (todasMarcadas ? n.delete(o.id) : n.add(o.id)));
+                                    return n;
+                                })} />
+                                Selecionar todas
+                            </label>
+                            <input placeholder="Buscar ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} ordem(ns) · {volumesMarcados} volume(s)</span>
+                            <button className="primary" disabled={!marcadas.size || criando} onClick={criar}>
+                                <Send size={14} /> {criando ? 'Criando e lendo as notas...' : `Criar envio (${marcadas.size})`}
+                            </button>
+                        </div>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                            <thead>
+                                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
+                                    <th style={{ padding: '8px 14px', width: 30 }} />
+                                    <th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Cliente</th>
+                                    <th style={{ padding: 8 }}>Etapa</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
+                                    <th style={{ padding: 8 }}>Data</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {lista.map((o) => (
+                                    <tr key={o.id} onClick={() => alternar(o.id)} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer', background: marcadas.has(o.id) ? 'var(--accent-bg)' : undefined }}>
+                                        <td style={{ padding: '8px 14px' }}><input type="checkbox" checked={marcadas.has(o.id)} readOnly /></td>
+                                        <td style={{ padding: 8, fontWeight: 600 }}>{o.numero_erp}</td>
+                                        <td style={{ padding: 8 }}>{o.cliente_nome || '—'}</td>
+                                        <td style={{ padding: 8 }}><span className={`badge ${o.etapa_separacao === 'embarque_liberado' ? 'success' : 'neutro'}`}>{o.etapa_separacao === 'embarque_liberado' ? 'Embarque liberado' : 'Faturada'}</span></td>
+                                        <td style={{ padding: 8, textAlign: 'right' }}>{o.volumes || '—'}</td>
+                                        <td style={{ padding: 8, color: 'var(--text-muted)' }}>{new Date(o.criado_em).toLocaleDateString('pt-BR')}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
+// ------------------------------------------------------------
+function ListaEnvios({ abrir }) {
+    const [envios, setEnvios] = useState(null);
+    const [status, setStatus] = useState('recentes');
+    const [erro, setErro] = useState(null);
+    useEffect(() => {
+        setEnvios(null);
+        api.get(`/envios?status=${status}`).then(setEnvios).catch((e) => { setErro(e.message); setEnvios([]); });
+    }, [status]);
+    return (
+        <div>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                {[['recentes', 'Recentes'], ['aberto', 'Abertos'], ['saiu', 'Saíram'], ['cancelado', 'Cancelados'], ['todos', 'Todos']].map(([v, t]) => (
+                    <button key={v} className={status === v ? 'primary' : ''} onClick={() => setStatus(v)}>{t}</button>
+                ))}
+            </div>
+            {erro && <div className="card" style={{ color: 'var(--danger-text)' }}>{erro}</div>}
+            {envios === null ? <p>Carregando envios...</p> : envios.length === 0 ? <p style={{ color: 'var(--text-muted)' }}>Nenhum envio.</p> : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {envios.map((e) => (
+                        <button key={e.id} className="card" onClick={() => abrir(e.id)} style={{ textAlign: 'left', display: 'flex', alignItems: 'center', gap: 14, cursor: 'pointer' }}>
+                            <div style={{ minWidth: 110 }}>
+                                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Envio</div>
+                                <div style={{ fontSize: 18, fontWeight: 700 }}>{numeroEnvio(e.id)}</div>
+                            </div>
+                            <div style={{ flex: 1 }}>
+                                <div style={{ fontWeight: 600 }}>{e.transportadora_nome}</div>
+                                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                    {e.total_ordens} nota(s) · {e.total_volumes} volume(s) · {moeda(e.total_valor)} · criado {dataHora(e.criado_em)}
+                                    {e.data_saida ? ` · saiu ${dataHora(e.data_saida)}` : ''}
+                                </div>
+                            </div>
+                            <span className={`badge ${STATUS[e.status]?.classe || 'neutro'}`}>{STATUS[e.status]?.texto || e.status}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+// ------------------------------------------------------------
+function DetalheEnvio({ id, voltar }) {
+    const [envio, setEnvio] = useState(null);
+    const [erro, setErro] = useState(null);
+    const [ocupado, setOcupado] = useState('');
+    const [acrescentar, setAcrescentar] = useState(null); // lista de disponíveis da mesma transportadora
+    const [marcadas, setMarcadas] = useState(new Set());
+    const [saida, setSaida] = useState(null); // { motorista, placa, coleta }
+
+    function carregar() { api.get(`/envios/${id}`).then(setEnvio).catch((e) => setErro(e.message)); }
+    useEffect(carregar, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    async function executar(rotulo, fn) {
+        setOcupado(rotulo);
+        setErro(null);
+        try { const r = await fn(); if (r && r.id) setEnvio(r); }
+        catch (e) { setErro(e.message); }
+        finally { setOcupado(''); }
+    }
+
+    if (!envio) return <div>{erro ? <p style={{ color: 'var(--danger-text)' }}>{erro}</p> : <p>Carregando envio...</p>}</div>;
+    const t = totaisEnvio(envio);
+    const aberto = envio.status === 'aberto';
+    const semNota = envio.pedidos.filter((p) => !p.nf_numero).length;
+
+    async function abrirAcrescentar() {
+        setMarcadas(new Set());
+        const todas = await api.get('/envios/disponiveis').catch((e) => { setErro(e.message); return []; });
+        setAcrescentar(todas.filter((o) => o.transportadora_nome === envio.transportadora_nome));
+    }
+
+    return (
+        <div>
+            <button onClick={voltar} style={{ marginBottom: 12 }}><ArrowLeft size={14} /> Envios</button>
+            <div className="card" style={{ marginBottom: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Envio</div>
+                        <div style={{ fontSize: 24, fontWeight: 700 }}>{numeroEnvio(envio.id)}</div>
+                    </div>
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                        <div style={{ fontWeight: 600, fontSize: 16 }}>{envio.transportadora_nome}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            {t.ordens} nota(s) · {t.volumes} volume(s) · {kg(t.pesoBruto)} kg · {moeda(t.valor)} · criado {dataHora(envio.criado_em)}{envio.criado_por ? ` por ${envio.criado_por}` : ''}
+                        </div>
+                        {envio.status === 'saiu' && (
+                            <div style={{ fontSize: 12, marginTop: 2 }}>Saiu {dataHora(envio.data_saida)} · {envio.motorista_nome || '—'} · {envio.placa || '—'}{envio.coleta ? ` · coleta ${envio.coleta}` : ''}</div>
+                        )}
+                    </div>
+                    <span className={`badge ${STATUS[envio.status]?.classe}`}>{STATUS[envio.status]?.texto}</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                    <button className="primary" onClick={() => imprimirMinuta(envio)} disabled={!envio.pedidos.length}><Printer size={14} /> Imprimir minuta</button>
+                    <button className="primary" onClick={() => imprimirEtiquetas(envio)} disabled={!envio.pedidos.length}><Tags size={14} /> Etiquetas de volume ({t.volumes})</button>
+                    <button onClick={() => executar('notas', () => api.post(`/envios/${id}/atualizar-notas`, {}))} disabled={!!ocupado}>
+                        <RefreshCw size={14} /> {ocupado === 'notas' ? 'Lendo notas no Zen...' : 'Reler notas no Zen'}
+                    </button>
+                    {aberto && <button onClick={abrirAcrescentar} disabled={!!ocupado}><Plus size={14} /> Acrescentar ordens</button>}
+                    {aberto && <button onClick={() => setSaida({ motorista: '', placa: '', coleta: '' })} disabled={!!ocupado}><Truck size={14} /> Registrar saída</button>}
+                    {envio.status === 'saiu' && <button onClick={() => executar('reabrir', () => api.post(`/envios/${id}/reabrir`, {}))} disabled={!!ocupado}><Undo2 size={14} /> Reabrir</button>}
+                    {aberto && (
+                        <button style={{ color: 'var(--danger-text)' }} disabled={!!ocupado}
+                            onClick={() => window.confirm(`Cancelar o envio ${numeroEnvio(envio.id)}? As ordens voltam para "Montar envio".`)
+                                && executar('cancelar', async () => { await api.post(`/envios/${id}/cancelar`, {}); voltar(); })}>
+                            <Ban size={14} /> Cancelar envio
+                        </button>
+                    )}
+                </div>
+                {semNota > 0 && (
+                    <p style={{ fontSize: 12, margin: '10px 0 0', color: 'var(--warning-text)' }}>
+                        {semNota} ordem(ns) sem número de nota. Confira se a nota já foi emitida no Zen e clique em "Reler notas no Zen".
+                    </p>
+                )}
+                {erro && <p style={{ fontSize: 13, margin: '10px 0 0', color: 'var(--danger-text)' }}>{erro}</p>}
+            </div>
+
+            {saida && (
+                <div className="card" style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    {[['motorista', 'Motorista', 220], ['placa', 'Placa', 110], ['coleta', 'Coleta', 140]].map(([k, r, w]) => (
+                        <label key={k} style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>{r}
+                            <input value={saida[k]} onChange={(e) => setSaida((s) => ({ ...s, [k]: e.target.value }))} style={{ width: w }} />
+                        </label>
+                    ))}
+                    <button className="primary" disabled={!!ocupado} onClick={() => executar('saida', async () => { const r = await api.post(`/envios/${id}/saida`, saida); setSaida(null); return r; })}>
+                        Confirmar saída
+                    </button>
+                    <button onClick={() => setSaida(null)}>Cancelar</button>
+                </div>
+            )}
+
+            {acrescentar && (
+                <div className="card" style={{ marginBottom: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                        <b style={{ flex: 1 }}>Ordens faturadas de {envio.transportadora_nome} fora de envio</b>
+                        <button className="primary" disabled={!marcadas.size || !!ocupado}
+                            onClick={() => executar('acrescentar', async () => { const r = await api.post(`/envios/${id}/pedidos`, { pedidoIds: [...marcadas] }); setAcrescentar(null); return r; })}>
+                            {ocupado === 'acrescentar' ? 'Acrescentando...' : `Acrescentar (${marcadas.size})`}
+                        </button>
+                        <button onClick={() => setAcrescentar(null)}><X size={14} /></button>
+                    </div>
+                    {acrescentar.length === 0 ? <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>Nenhuma ordem disponível dessa transportadora.</p> : acrescentar.map((o) => (
+                        <label key={o.id} style={{ display: 'flex', gap: 8, fontSize: 13, padding: '4px 0', cursor: 'pointer' }}>
+                            <input type="checkbox" checked={marcadas.has(o.id)} onChange={() => setMarcadas((s) => { const n = new Set(s); if (n.has(o.id)) n.delete(o.id); else n.add(o.id); return n; })} />
+                            <b>{o.numero_erp}</b> {o.cliente_nome} · {o.volumes || 0} vol.
+                        </label>
+                    ))}
+                </div>
+            )}
+
+            <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                    <thead>
+                        <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
+                            <th style={{ padding: '8px 14px' }}>Nota fiscal</th><th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Cliente</th>
+                            <th style={{ padding: 8 }}>Cidade/UF</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
+                            <th style={{ padding: 8, textAlign: 'right' }}>Peso bruto</th><th style={{ padding: 8, textAlign: 'right' }}>Valor</th>
+                            <th style={{ padding: 8 }}>Redespacho</th><th style={{ padding: 8 }} />
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {envio.pedidos.map((p) => (
+                            <tr key={p.pedido_id} style={{ borderTop: '1px solid var(--border)' }}>
+                                <td style={{ padding: '8px 14px', fontWeight: 700 }}>
+                                    {p.nf_numero || <span style={{ color: 'var(--warning-text)', fontWeight: 400 }}>{p.nota_erro || 'sem nota'}</span>}
+                                </td>
+                                <td style={{ padding: 8 }}>{p.numero_erp}</td>
+                                <td style={{ padding: 8 }}>{p.cliente_nome}</td>
+                                <td style={{ padding: 8 }}>{[p.cidade, p.uf].filter(Boolean).join(' - ') || '—'}</td>
+                                <td style={{ padding: 8, textAlign: 'right' }}>{p.volumes ?? '—'}</td>
+                                <td style={{ padding: 8, textAlign: 'right' }}>{kg(p.peso_bruto)}</td>
+                                <td style={{ padding: 8, textAlign: 'right' }}>{p.valor != null ? moeda(p.valor) : '—'}</td>
+                                <td style={{ padding: 8 }}>{p.redespacho || ''}</td>
+                                <td style={{ padding: 8, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                                    <button title="Etiquetas desta ordem" onClick={() => imprimirEtiquetas(envio, p.pedido_id)} style={{ padding: '4px 8px' }}><Tags size={13} /></button>
+                                    {aberto && (
+                                        <button title="Tirar do envio" disabled={!!ocupado} style={{ padding: '4px 8px', marginLeft: 4, color: 'var(--danger-text)' }}
+                                            onClick={() => window.confirm(`Tirar a ordem ${p.numero_erp} do envio?`)
+                                                && executar('tirar', () => api.delete(`/envios/${id}/pedidos/${p.pedido_id}`))}>
+                                            <X size={13} />
+                                        </button>
+                                    )}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    );
+}

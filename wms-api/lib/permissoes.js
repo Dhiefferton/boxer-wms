@@ -76,6 +76,7 @@ const CATALOGO = [
     tela('dash.ordens_producao', 'dashboard', 'Ordens de produção', REC),
     tela('dash.controle_lote', 'dashboard', 'Controle de Lote', TODOS),
     tela('dash.pedidos', 'dashboard', 'Ordens de separação', TODOS),
+    tela('dash.envios', 'dashboard', 'Envios (minuta e etiquetas de volume)', TODOS),
     tela('dash.divergencias', 'dashboard', 'Inventário', TODOS),
     tela('dash.historico', 'dashboard', 'Histórico', TODOS),
     tela('dash.relatorios', 'dashboard', 'Relatórios', TODOS),
@@ -198,6 +199,7 @@ const CATALOGO = [
         'POST /conferencia-erp/:pedidoId/liberar-embarque',
     ]),
     acao('conferencia.editar', 'Separação e conferência', 'Outras gravações de conferência', OPERACAO),
+    acao('envios.editar', 'Separação e conferência', 'Criar e editar envios (minuta)', OPERACAO),
 
     // Reposição / Picking / Pulmão
     acao('tarefas.separacao_confirmar', 'Reposição, Picking e Pulmão', 'Confirmar tarefa de separação', PICK, [
@@ -268,6 +270,7 @@ const MODULOS = {
     '/picking': { editar: 'picking.editar' },
     '/separacao-erp': { editar: 'separacao.editar' },
     '/conferencia-erp': { editar: 'conferencia.editar' },
+    '/envios': { editar: 'envios.editar', leitura: ['dash.envios'] },
     '/fluxos': { editar: 'fluxos.editar' },
     '/pulmao': { editar: 'pulmao.editar', leitura: ['dash.estoque_pulmao', 'col.pulmao'] },
     '/ordens-producao': { editar: 'op.editar', leitura: ['dash.ordens_producao'] },

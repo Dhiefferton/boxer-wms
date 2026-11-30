@@ -34,6 +34,7 @@ const frotasNotaRouter = require('./routes/frotas-nota');
 const acessosRouter = require('./routes/acessos');
 const rotulosStatusRouter = require('./routes/rotulos-status');
 const ordensProducaoRouter = require('./routes/ordens-producao');
+const enviosRouter = require('./routes/envios');
 const pool = require('./db');
 const { criarGate, MODULOS } = require('./lib/permissoes');
 const { iniciarPollingZenErp } = require('./poller');
@@ -112,6 +113,8 @@ app.use('/almox-vertical', exigirLogin, bloquearEscritaSomenteLeitura, almoxVert
 app.use('/devolucao-estoque', exigirLogin, bloquearEscritaSomenteLeitura, devolucaoEstoqueRouter);
 // /ordens-producao: OP (componentes -> produto final). Só WMS por enquanto, sem ZenERP.
 app.use('/ordens-producao', exigirLogin, bloquearEscritaSomenteLeitura, ordensProducaoRouter);
+// /envios: envio (minuta de embarque) próprio do WMS + etiquetas de volume (30/11/2026)
+app.use('/envios', exigirLogin, bloquearEscritaSomenteLeitura, enviosRouter);
 // /acessos: painel Controle de acesso (modo, banco, perfis, exceções, auditoria).
 app.use('/acessos', exigirLogin, exigirCargo('admin'), acessosRouter);
 // /rotulos-status: só leitura, qualquer usuário logado (textos/cores dos status personalizados no painel).

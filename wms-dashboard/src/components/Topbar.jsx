@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
     Map, ClipboardList, ClipboardCheck, AlertTriangle, Package, PackagePlus, History, Cpu, Boxes, Settings, FileText,
     ChevronDown, Users, LogOut, Lock, Kanban, Sun, Moon, Menu, Building2, Mail, User, Layers, Workflow, Warehouse,
-    BarChart3, Tag, ShieldCheck, Factory,
+    BarChart3, Tag, ShieldCheck, Factory, Truck,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { useTema } from '../theme/TemaContext.jsx';
@@ -42,6 +42,7 @@ export const MENU = [
         tipo: 'grupo', id: 'operacao', label: 'Operação', Icone: ClipboardList,
         itens: [
             { to: '/pedidos', label: 'Ordens de separação', Icone: FileText, permissao: 'dash.pedidos' },
+            { to: '/envios', label: 'Envios', Icone: Truck, permissao: 'dash.envios' },
             { to: '/divergencias', label: 'Inventário', Icone: ClipboardCheck, permissao: 'dash.divergencias' },
         ],
     },
