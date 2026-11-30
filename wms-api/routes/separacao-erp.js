@@ -1797,6 +1797,17 @@ res.status(502).json({ erro: 'Falha ao processar bipagem', detalhe: erro?.respon
 // so a foto nova.
 router.post('/:pedidoId/foto', exigirCargo('picking'), async (req, res) => {
 const fotosBase64 = req.body?.fotosBase64;
+// limpar: true (30/11/2026) - o coletor salva cada foto na hora; ao remover a última, zera a lista
+if (req.body?.limpar === true) {
+try {
+const r = await pool.query(`UPDATE pedidos SET fotos_separacao_base64 = '[]'::jsonb WHERE id = $1`, [req.params.pedidoId]);
+if (r.rowCount === 0) return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
+return res.json({ status: 'fotos_removidas', totalFotos: 0 });
+} catch (erro) {
+console.error(erro);
+return res.status(500).json({ erro: 'Falha ao remover as fotos' });
+}
+}
 if (!Array.isArray(fotosBase64) || fotosBase64.length === 0) {
 return res.status(400).json({ erro: 'Informe fotosBase64 (lista com pelo menos 1 foto)' });
 }

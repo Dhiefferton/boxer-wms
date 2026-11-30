@@ -468,22 +468,39 @@ export default function SeparacaoErp() {
         });
     }
 
-    // Cada chamada acrescenta 1 foto na lista (pode tirar quantas
-    // precisar antes de confirmar). Limpa o valor do input depois,
-    // senao o navegador as vezes nao dispara onChange de novo pra uma
-    // segunda foto tirada em sequencia.
+    // 30/11/2026 (pedido do Dhiefferton: "deve salvar as fotos sem precisar finalizar a reserva"):
+    // cada foto tirada na etapa final vai na hora pro servidor (anexa às fotos da ordem). Dá pra sair da
+    // tela e voltar depois: as fotos voltam sozinhas. "Finalizar reserva" só fecha a reserva.
+    const [salvandoFoto, setSalvandoFoto] = useState(false);
+    function guardarNoPedido(lista) {
+        setPedido((atual) => (atual && atual.id === pedido?.id ? { ...atual, fotos_separacao_base64: lista } : atual));
+    }
     async function tratarFoto(e) {
         const arquivo = e.target.files?.[0];
-        if (!arquivo) return;
+        if (!arquivo || !pedido) return;
         setComprimindo(true);
         setErro(null);
         try {
             const dataUrl = await comprimirImagem(arquivo);
-            setFotos((atual) => [...atual, dataUrl]);
-        } catch {
-            setErro('Erro ao processar a foto. Tente de novo.');
+            setComprimindo(false);
+            setSalvandoFoto(true);
+            const anexar = fotos.length > 0;
+            const resp = await api.post(`/separacao-erp/${pedido.id}/foto`, { fotosBase64: [dataUrl], anexar });
+            const nova = [...(anexar ? fotos : []), dataUrl];
+            if (resp?.totalFotos != null && resp.totalFotos !== nova.length) {
+                // servidor tinha outra lista (ex.: outra pessoa tirou foto): recarrega do servidor
+                const atualizado = await api.get(`/separacao-erp/${pedido.id}`);
+                setPedido(atualizado);
+                setFotos(Array.isArray(atualizado.fotos_separacao_base64) ? atualizado.fotos_separacao_base64 : nova);
+            } else {
+                setFotos(nova);
+                guardarNoPedido(nova);
+            }
+        } catch (err) {
+            setErro(`Não consegui salvar a foto: ${err.message}. Tire de novo.`);
         } finally {
             setComprimindo(false);
+            setSalvandoFoto(false);
             e.target.value = '';
         }
     }
@@ -513,29 +530,35 @@ export default function SeparacaoErp() {
         }
     }
 
-    function removerFoto(indice) {
-        setFotos((atual) => atual.filter((_, i) => i !== indice));
+    // Remover uma foto regrava a lista no servidor (a primeira substitui, as outras anexam; uma por vez
+    // por causa do limite de 4,5 MB da Vercel). Sem nenhuma, zera a lista.
+    async function removerFoto(indice) {
+        if (!pedido || salvandoFoto) return;
+        const resto = fotos.filter((_, i) => i !== indice);
+        setSalvandoFoto(true);
+        setErro(null);
+        try {
+            if (resto.length === 0) {
+                await api.post(`/separacao-erp/${pedido.id}/foto`, { limpar: true });
+            } else {
+                for (let i = 0; i < resto.length; i++) {
+                    await api.post(`/separacao-erp/${pedido.id}/foto`, { fotosBase64: [resto[i]], anexar: i > 0 });
+                }
+            }
+            setFotos(resto);
+            guardarNoPedido(resto);
+        } catch (err) {
+            setErro(`Não consegui remover a foto: ${err.message}`);
+        } finally {
+            setSalvandoFoto(false);
+        }
     }
 
     async function confirmarFotos() {
         setCarregando(true);
         setErro(null);
         try {
-            // Uma foto por requisicao (a primeira substitui a lista salva, as outras anexam): mandar
-            // todas juntas podia passar do limite de corpo da Vercel (4,5 MB) e a requisicao
-            // era recusada antes de chegar na API (pedido 47522, fotos_salvas = 0).
-            for (let i = 0; i < fotos.length; i++) {
-                let resp;
-                try {
-                    resp = await api.post(`/separacao-erp/${pedido.id}/foto`, { fotosBase64: [fotos[i]], anexar: i > 0 });
-                } catch (e) {
-                    throw new Error(`Falha ao enviar a foto ${i + 1} de ${fotos.length}: ${e.message}`);
-                }
-                // servidor antigo ignora "anexar" e substituiria a lista: confere o total devolvido
-                if (resp?.totalFotos !== i + 1) {
-                    throw new Error(`O servidor ainda não aceita envio de fotos uma a uma (salvou ${resp?.totalFotos} em vez de ${i + 1}). Atualize a API e tente de novo.`);
-                }
-            }
+            // As fotos já foram salvas uma a uma ao tirar (tratarFoto): aqui só fecha a reserva.
             const respFinal = await api.post(`/separacao-erp/${pedido.id}/finalizar-reserva`, {});
             setFotos([]);
             // Ordem de baixa de estoque: o servidor tenta concluir romaneio/volumes/nota no Zen na mesma chamada.
@@ -940,7 +963,7 @@ export default function SeparacaoErp() {
                         style={{ display: 'none' }}
                     />
 
-                    {comprimindo && <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Processando foto...</p>}
+                    {(comprimindo || salvandoFoto) && <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>{comprimindo ? 'Processando foto...' : 'Salvando foto...'}</p>}
 
                     {/* 30/11/2026: pedido com peça do almoxarifado exige foto das peças, mesmo no perfil "só reserva" */}
                     {pedido.precisa_duas_vias && pedido.fluxo !== 'so_reserva' && (
@@ -956,7 +979,7 @@ export default function SeparacaoErp() {
                     )}
 
                     {fotos.length === 0 && !comprimindo && (
-                        <button className={pedido.fluxo === 'so_reserva' ? '' : 'primary'} onClick={abrirCamera}>
+                        <button className={pedido.fluxo === 'so_reserva' ? '' : 'primary'} onClick={abrirCamera} disabled={salvandoFoto}>
                             {pedido.fluxo === 'so_reserva' ? (pedido.precisa_duas_vias ? 'Tirar foto das peças (opcional)' : 'Tirar foto (opcional)')
                                 : pedido.precisa_duas_vias ? 'Tirar foto das peças do almoxarifado' : 'Tirar foto de comprovação'}
                         </button>
@@ -986,12 +1009,14 @@ export default function SeparacaoErp() {
                                     </div>
                                 ))}
                             </div>
-                            <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>{fotos.length} foto(s)</p>
-                            <button onClick={abrirCamera} disabled={comprimindo} style={{ fontSize: 12 }}>
-                                {comprimindo ? 'Processando...' : 'Tirar mais uma foto'}
+                            <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                {salvandoFoto ? 'Salvando...' : `${fotos.length} foto(s) salva(s) na ordem — pode sair e finalizar depois.`}
+                            </p>
+                            <button onClick={abrirCamera} disabled={comprimindo || salvandoFoto} style={{ fontSize: 12 }}>
+                                {comprimindo ? 'Processando...' : salvandoFoto ? 'Salvando foto...' : 'Tirar mais uma foto'}
                             </button>
-                            <button className="primary" disabled={carregando} onClick={confirmarFotos}>
-                                {carregando ? 'Confirmando...' : 'Confirmar fotos e finalizar reserva'}
+                            <button className="primary" disabled={carregando || salvandoFoto || comprimindo} onClick={confirmarFotos}>
+                                {carregando ? 'Finalizando...' : 'Finalizar reserva'}
                             </button>
                         </>
                     )}
