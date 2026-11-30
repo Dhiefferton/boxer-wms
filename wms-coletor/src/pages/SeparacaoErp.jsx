@@ -791,7 +791,9 @@ export default function SeparacaoErp() {
             </div>
 
 
-            {pedido.precisa_duas_vias && (proximaAcao === 'iniciar-reserva' || proximaAcao === 'alocar-estoque') && (
+            {/* 30/11/2026: com peças do almoxarifado dá para tirar (mais) fotos em qualquer etapa da ordem - na etapa
+                da foto vale o quadro próprio dela; depois de finalizar a reserva (volume, romaneio, nota) continua aqui */}
+            {pedido.precisa_duas_vias && proximaAcao && proximaAcao !== 'foto' && (
                 <div className="card" style={{ border: '1px solid #fcd34d', background: 'var(--warning-bg, #fffbeb)', display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <input ref={inputFotoAlmoxRef} type="file" accept="image/*" capture="environment" onChange={tratarFotoAlmox} style={{ display: 'none' }} />
                     <p style={{ fontSize: 13, fontWeight: 600, margin: 0, color: 'var(--warning-text, #92400e)' }}>Foto das peças do almoxarifado</p>
