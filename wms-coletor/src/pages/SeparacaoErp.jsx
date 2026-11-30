@@ -435,6 +435,31 @@ export default function SeparacaoErp() {
         }
     }
 
+    // Foto das peças do almoxarifado a qualquer momento (30/11/2026, pedido do Dhiefferton: "tem que aparecer
+    // sempre"): já na bipagem, cada foto vai direto pro servidor (anexa às fotos da ordem). Na etapa final
+    // essas fotos voltam pra tela sozinhas, então dá pra finalizar sem tirar de novo.
+    const inputFotoAlmoxRef = useRef(null);
+    const [enviandoFotoAlmox, setEnviandoFotoAlmox] = useState(false);
+    async function tratarFotoAlmox(e) {
+        const arquivo = e.target.files?.[0];
+        if (!arquivo || !pedido) return;
+        setEnviandoFotoAlmox(true);
+        setErro(null);
+        try {
+            const dataUrl = await comprimirImagem(arquivo);
+            const jaTem = Array.isArray(pedido.fotos_separacao_base64) ? pedido.fotos_separacao_base64.length : 0;
+            const resp = await api.post(`/separacao-erp/${pedido.id}/foto`, { fotosBase64: [dataUrl], anexar: jaTem > 0 });
+            setPedido((atual) => (atual && atual.id === pedido.id
+                ? { ...atual, fotos_separacao_base64: [...(jaTem > 0 ? atual.fotos_separacao_base64 : []), dataUrl].slice(0, resp?.totalFotos || 999) }
+                : atual));
+        } catch (err) {
+            setErro(`Não consegui salvar a foto: ${err.message}`);
+        } finally {
+            setEnviandoFotoAlmox(false);
+            e.target.value = '';
+        }
+    }
+
     function removerFoto(indice) {
         setFotos((atual) => atual.filter((_, i) => i !== indice));
     }
@@ -723,6 +748,28 @@ export default function SeparacaoErp() {
                     </div>
                 )}
             </div>
+
+
+            {pedido.precisa_duas_vias && (proximaAcao === 'iniciar-reserva' || proximaAcao === 'alocar-estoque') && (
+                <div className="card" style={{ border: '1px solid #fcd34d', background: 'var(--warning-bg, #fffbeb)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <input ref={inputFotoAlmoxRef} type="file" accept="image/*" capture="environment" onChange={tratarFotoAlmox} style={{ display: 'none' }} />
+                    <p style={{ fontSize: 13, fontWeight: 600, margin: 0, color: 'var(--warning-text, #92400e)' }}>Foto das peças do almoxarifado</p>
+                    {Array.isArray(pedido.fotos_separacao_base64) && pedido.fotos_separacao_base64.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {pedido.fotos_separacao_base64.map((f, i) => (
+                                <img key={i} src={f} alt={`Foto ${i + 1}`} onClick={() => setFotoAmpliada(f)}
+                                    style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 6, cursor: 'zoom-in' }} />
+                            ))}
+                        </div>
+                    )}
+                    <button className="primary" disabled={enviandoFotoAlmox} onClick={() => inputFotoAlmoxRef.current?.click()}>
+                        {enviandoFotoAlmox ? 'Salvando foto...' : (pedido.fotos_separacao_base64?.length ? '📷 Tirar mais uma foto das peças' : '📷 Tirar foto das peças do almoxarifado')}
+                    </button>
+                    <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>
+                        {pedido.fotos_separacao_base64?.length ? `${pedido.fotos_separacao_base64.length} foto(s) salva(s) na ordem.` : 'Obrigatória antes de finalizar a reserva.'}
+                    </p>
+                </div>
+            )}
 
             {proximaAcao === 'alocar-estoque' && (
                 <>
