@@ -831,15 +831,23 @@ export default function SeparacaoErp() {
 
                     {comprimindo && <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Processando foto...</p>}
 
-                    {fotos.length === 0 && !comprimindo && pedido.fluxo === 'so_reserva' && (
+                    {/* 30/11/2026: pedido com peça do almoxarifado exige foto das peças, mesmo no perfil "só reserva" */}
+                    {pedido.precisa_duas_vias && (
+                        <p style={{ fontSize: 13, margin: 0, padding: '8px 10px', borderRadius: 8, background: 'var(--warning-bg, #fef3c7)', color: 'var(--warning-text, #92400e)', border: '1px solid #fcd34d' }}>
+                            Pedido com peças do almoxarifado: tire a foto das peças antes de finalizar.
+                        </p>
+                    )}
+
+                    {fotos.length === 0 && !comprimindo && pedido.fluxo === 'so_reserva' && !pedido.precisa_duas_vias && (
                         <button className="primary" disabled={carregando} onClick={confirmarFotos}>
                             {carregando ? 'Finalizando...' : 'Finalizar reserva'}
                         </button>
                     )}
 
                     {fotos.length === 0 && !comprimindo && (
-                        <button className={pedido.fluxo === 'so_reserva' ? '' : 'primary'} onClick={abrirCamera}>
-                            {pedido.fluxo === 'so_reserva' ? 'Tirar foto (opcional)' : 'Tirar foto de comprovação'}
+                        <button className={pedido.fluxo === 'so_reserva' && !pedido.precisa_duas_vias ? '' : 'primary'} onClick={abrirCamera}>
+                            {pedido.precisa_duas_vias ? 'Tirar foto das peças do almoxarifado'
+                                : pedido.fluxo === 'so_reserva' ? 'Tirar foto (opcional)' : 'Tirar foto de comprovação'}
                         </button>
                     )}
 
