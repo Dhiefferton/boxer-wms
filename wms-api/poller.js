@@ -1002,6 +1002,8 @@ async function executarCiclo() {
         // ver comentario da funcao acima).
         await preencherTransportadoraEClientePendentes();
         await corrigirTransportadoraPorPerfil().catch((e) => console.error('[transportadora] correção por perfil:', e.message));
+        // Tempos de separação/conferência para as planilhas Pedidos e Conferência (via Boxer Operações). Nunca lança.
+        await require('./lib/operacoes-tempos').enviarTemposPendentes();
     } catch (erro) {
         console.error('[zenerp] Erro no ciclo de polling:', erro.response?.data || erro.message);
     }
