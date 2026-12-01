@@ -63,6 +63,10 @@ export default function EntradasManuais() {
     const produtoSelecionadoVertical = produtos.find((p) => p.id === entradaVertical.produtoId);
     // Peça do almoxarifado (PEC sem serial): a entrada soma na etiqueta mestre da caixa bin (sem pallet/endereço/depósito)
     const pecaAlmox = !!produtoSelecionadoVertical && !produtoSelecionadoVertical.serializado && String(produtoSelecionadoVertical.deposito || '').toUpperCase() === 'PEC';
+    // Peça do almoxarifado COM serial (depósito ALM/PEC, 01/12/2026): unidades soltas no almoxarifado
+    // (sem pallet/endereço no vertical), uma etiqueta de serial por unidade
+    const almoxSerial = !!produtoSelecionadoVertical && !!produtoSelecionadoVertical.serializado
+        && ['ALM', 'PEC'].includes(String(produtoSelecionadoVertical.deposito || '').toUpperCase());
 
     // Recarrega o mapa completo de endereços - usado no load inicial
     // e de novo depois de qualquer lançamento (pra os endereços que
@@ -170,6 +174,12 @@ export default function EntradasManuais() {
         // Etiqueta mestre (26/11/2026): produto sem serial do PEC não gera etiqueta
         // nova - a quantidade soma na etiqueta fixa do cadastro (M<sku>).
         if (r.etiquetaMestre) return [];
+        if (r.almoxarifado) {
+            return (r.numerosSerieGerados || []).map((serie) => ({
+                tipo: 'default', sku: produto.sku, descricao: produto.descricao, codigoBarras: produto.codigo_barras,
+                numeroSerie: serie, enderecoSugerido: r.enderecoSugerido,
+            }));
+        }
         const etiquetaEndereco = {
             tipo: 'endereco',
             sku: produto.sku,
@@ -283,6 +293,16 @@ export default function EntradasManuais() {
         setMensagemVertical(null);
         setEtiquetasGeradas(null);
         try {
+            if (almoxSerial) {
+                const resposta = await api.post('/recebimento/iniciar', {
+                    sku: produto.sku, quantidade: Number(quantidade), deposito: 'Almoxarifado', almoxarifado: true,
+                });
+                if (!resposta.almoxarifado) throw new Error('A API ainda não tem a entrada de peça do almoxarifado com serial. Atualize a API e tente de novo.');
+                setMensagemVertical(`${resposta.quantidade} unidade(s) lançada(s) no almoxarifado (${resposta.enderecoSugerido}). Imprima as etiquetas de serial abaixo.`);
+                setEtiquetasGeradas(montarEtiquetasPallet(resposta, produto, quantidade, 'Almoxarifado'));
+                setEntradaVertical((atual) => ({ ...atual, quantidade: '', numeroPalletes: '1', enderecoId: '' }));
+                return;
+            }
             const numero = pecaAlmox ? 1 : (Number(entradaVertical.numeroPalletes) || 1);
 
             // Números de série de máquina são sempre gerados pelo
@@ -364,7 +384,13 @@ export default function EntradasManuais() {
                         ))}
                     </select>
 
-                    {pecaAlmox ? (
+                    {almoxSerial ? (
+                        <div style={{ margin: '0 0 12px', padding: '10px 12px', borderRadius: 10, background: 'var(--warning-bg, #fef3c7)', border: '1px solid #fcd34d', fontSize: 12, color: 'var(--warning-text, #92400e)' }}>
+                            <b>Peça do almoxarifado com serial</b> — não vai para pallet nem para o vertical: cada unidade entra
+                            solta no almoxarifado{produtoSelecionadoVertical.endereco_picking ? <> (endereço <b>{produtoSelecionadoVertical.endereco_picking}</b>)</> : ''},
+                            com um número de série gerado pelo sistema e uma etiqueta por unidade.
+                        </div>
+                    ) : pecaAlmox ? (
                         <div style={{ margin: '0 0 12px', padding: '10px 12px', borderRadius: 10, background: 'var(--warning-bg, #fef3c7)', border: '1px solid #fcd34d', fontSize: 12, color: 'var(--warning-text, #92400e)' }}>
                             <b>Peça do almoxarifado (PEC)</b> — não vai para pallet nem para o vertical: a quantidade soma no saldo da
                             caixa bin, na etiqueta mestre <b>M{produtoSelecionadoVertical.sku}</b>
@@ -461,7 +487,7 @@ export default function EntradasManuais() {
                     </>
                     )}
 
-                    <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Quantidade</label>
+                    <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{almoxSerial ? 'Quantas unidades?' : 'Quantidade'}</label>
                     <input
                         type="number"
                         value={entradaVertical.quantidade}
@@ -481,7 +507,7 @@ export default function EntradasManuais() {
                         disabled={lancandoVertical || !entradaVertical.produtoId || !entradaVertical.quantidade}
                         onClick={lancarEntradaVertical}
                     >
-                        {lancandoVertical ? 'Lançando...' : pecaAlmox ? 'Somar no estoque da peça' : 'Lançar entrada'}
+                        {lancandoVertical ? 'Lançando...' : almoxSerial ? 'Lançar no almoxarifado' : pecaAlmox ? 'Somar no estoque da peça' : 'Lançar entrada'}
                     </button>
 
                     {mensagemVertical && <p style={{ fontSize: 12, marginTop: 8 }}>{mensagemVertical}</p>}

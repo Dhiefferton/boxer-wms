@@ -179,6 +179,10 @@ async function criarPalletRecebimento({
     // sempre. Também força indoPraPulmao=true, igual paraPulmao (nem
     // tenta achar endereço no vertical).
     paraPulmaoTeste = false,
+    // almoxarifado (01/12/2026, pedido do Dhiefferton): peça do almoxarifado COM serial (depósito ALM/PEC)
+    // lançada na tela Entradas manuais. Não vai para pallet nem vertical: as unidades ficam soltas no
+    // almoxarifado (sem pallet/endereço, igual à carga do almoxarifado), com o endereço do cadastro.
+    almoxarifado = false,
 }) {
     // Etiqueta mestre (26/11/2026): garante as tabelas antes da transação (DDL).
     await garantirEtiquetaMestre().catch((erro) => console.error('[etiqueta-mestre] estrutura:', erro.message));
@@ -265,6 +269,37 @@ async function criarPalletRecebimento({
                 numerosSerieGerados: [],
                 produtoId: produto.rows[0].id,
                 quantidade,
+            };
+        }
+
+        const depositoProduto = String(produto.rows[0].deposito || '').toUpperCase();
+        if (almoxarifado && produto.rows[0].serializado && ['ALM', 'PEC'].includes(depositoProduto)) {
+            const qtd = Math.floor(Number(quantidade));
+            if (!(qtd > 0) || qtd > 500) {
+                await client.query('ROLLBACK');
+                return { erro: 'Quantidade inválida (1 a 500 unidades).', status: 400 };
+            }
+            const series = (await client.query(
+                `SELECT '#' || nextval('numero_serie_recebimento_seq') AS serie FROM generate_series(1, $1)`, [qtd])).rows.map((r) => r.serie);
+            const unidades = await client.query(
+                `INSERT INTO unidades_serializadas (produto_id, numero_serie, pallet_id, ultimo_pallet_id, endereco_id, status)
+                 SELECT $1, s, NULL, NULL, NULL, 'em_estoque' FROM unnest($2::text[]) AS s
+                 RETURNING id, numero_serie`, [produto.rows[0].id, series]);
+            await client.query(
+                `INSERT INTO movimentacoes (produto_id, tipo, quantidade, origem_tipo, destino_tipo, operador, unidade_serializada_id, numero_serie_snapshot)
+                 SELECT $1, 'recebimento', 1, NULL, 'flutuante', $2, u, n FROM unnest($3::uuid[], $4::text[]) AS t(u, n)`,
+                [produto.rows[0].id, operador, unidades.rows.map((u) => u.id), unidades.rows.map((u) => u.numero_serie)]);
+            await client.query('COMMIT');
+            return {
+                almoxarifado: true,
+                palletId: null,
+                etiquetaCodigo: null,
+                enderecoSugerido: produto.rows[0].endereco_picking || 'Almoxarifado',
+                enderecoId: null,
+                areaAtual: 'almoxarifado',
+                numerosSerieGerados: series,
+                produtoId: produto.rows[0].id,
+                quantidade: qtd,
             };
         }
 
@@ -499,7 +534,7 @@ async function criarPalletRecebimento({
 
 // POST /recebimento/iniciar
 router.post('/iniciar', exigirCargo('recebimento_reposicao'), async (req, res) => {
-    const { sku, quantidade, deposito, enderecoId, zenerpHandlingUnitCode, dataRecebimento, paraPulmao, paraPulmaoTeste } = req.body;
+    const { sku, quantidade, deposito, enderecoId, zenerpHandlingUnitCode, dataRecebimento, paraPulmao, paraPulmaoTeste, almoxarifado } = req.body;
     if (!sku || !quantidade || quantidade <= 0) {
         return res.status(400).json({ erro: 'Informe sku e quantidade válidos' });
     }
@@ -516,6 +551,7 @@ router.post('/iniciar', exigirCargo('recebimento_reposicao'), async (req, res) =
         dataRecebimento,
         paraPulmao: !!paraPulmao,
         paraPulmaoTeste: !!paraPulmaoTeste,
+        almoxarifado: almoxarifado === true,
         operador: req.usuario.nome,
     });
     if (resultado.erro) {
