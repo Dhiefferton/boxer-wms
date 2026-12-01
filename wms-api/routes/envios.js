@@ -18,6 +18,8 @@
 //   GET    /                            envios (?status=recentes|aberto|saiu|cancelado|todos)
 //   POST   /                            { transportadora, notaIds[] } cria o envio
 //   GET    /coletor/fila                envios abertos com o andamento da conferência (coletor)
+//   GET    /transportadoras             lista para transferir nota (inclui Tekweld)
+//   POST   /notas/:nfId/transportadora  { transportadora } transfere a nota (vazio = a da nota)
 //   GET    /:id                         envio + notas (+ volumes conferidos)
 //   POST   /:id/pedidos                 { notaIds[] } acrescenta notas (envio aberto)
 //   DELETE /:id/pedidos/:linhaId        tira uma nota (envio aberto)
@@ -106,6 +108,10 @@ function garantirEstrutura() {
                 detalhe_lido BOOLEAN NOT NULL DEFAULT false,
                 lido_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual TEXT;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual_por TEXT;
+            CREATE INDEX IF NOT EXISTS idx_notas_saida_envio_data ON notas_saida_envio(data);
+            CREATE TABLE IF NOT EXISTS envios_sync (id INTEGER PRIMARY KEY, ultimo_dia DATE, atualizado_em TIMESTAMPTZ);
             CREATE TABLE IF NOT EXISTS envio_volumes_conferidos (
                 id SERIAL PRIMARY KEY,
                 envio_pedido_id INTEGER NOT NULL REFERENCES envio_pedidos(id) ON DELETE CASCADE,
@@ -176,13 +182,26 @@ function extrairDadosNota(nota) {
     };
 }
 
-async function gravarNota(d, detalheLido) {
+async function lerDetalheNota(nfId) {
+    const r = await zenErpGet(`/fiscal/outgoingInvoice/${nfId}`, {});
+    return r.data?.data || r.data || null;
+}
+
+// Grava várias notas de uma vez (1 comando só - antes era 1 por nota e a tela demorava)
+async function gravarNotas(lista, detalheLido) {
+    const dados = lista.filter((d) => d && d.nf_id);
+    if (!dados.length) return;
     await pool.query(
         `INSERT INTO notas_saida_envio (nf_id, numero, serie, data, status, tags, transportadora, cliente, cidade, uf, volumes,
                                         peso_liquido, peso_bruto, valor, redespacho, outgoing_list_id, detalhe_lido, lido_em)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW())
-         ON CONFLICT (nf_id) DO UPDATE SET numero = EXCLUDED.numero, serie = EXCLUDED.serie, data = EXCLUDED.data,
-           status = EXCLUDED.status, tags = EXCLUDED.tags,
+         SELECT nf_id, numero, serie, data, status, tags, transportadora, cliente, cidade, uf, volumes,
+                peso_liquido, peso_bruto, valor, redespacho, outgoing_list_id, $2, NOW()
+           FROM jsonb_to_recordset($1::jsonb) AS x(nf_id bigint, numero text, serie text, data date, status text, tags text,
+                transportadora text, cliente text, cidade text, uf text, volumes int, peso_liquido numeric, peso_bruto numeric,
+                valor numeric, redespacho text, outgoing_list_id bigint)
+         ON CONFLICT (nf_id) DO UPDATE SET numero = EXCLUDED.numero, serie = COALESCE(EXCLUDED.serie, notas_saida_envio.serie),
+           data = COALESCE(EXCLUDED.data, notas_saida_envio.data), status = COALESCE(EXCLUDED.status, notas_saida_envio.status),
+           tags = COALESCE(EXCLUDED.tags, notas_saida_envio.tags),
            transportadora = COALESCE(EXCLUDED.transportadora, notas_saida_envio.transportadora),
            cliente = COALESCE(EXCLUDED.cliente, notas_saida_envio.cliente),
            cidade = COALESCE(EXCLUDED.cidade, notas_saida_envio.cidade), uf = COALESCE(EXCLUDED.uf, notas_saida_envio.uf),
@@ -193,53 +212,66 @@ async function gravarNota(d, detalheLido) {
            redespacho = COALESCE(EXCLUDED.redespacho, notas_saida_envio.redespacho),
            outgoing_list_id = COALESCE(EXCLUDED.outgoing_list_id, notas_saida_envio.outgoing_list_id),
            detalhe_lido = notas_saida_envio.detalhe_lido OR EXCLUDED.detalhe_lido, lido_em = NOW()`,
-        [d.nf_id, d.numero, d.serie, d.data, d.status, d.tags, d.transportadora, d.cliente, d.cidade, d.uf, d.volumes,
-         d.peso_liquido, d.peso_bruto, d.valor, d.redespacho, d.outgoing_list_id, !!detalheLido]
+        [JSON.stringify(dados), !!detalheLido]
     );
 }
+async function gravarNota(d, detalheLido) { await gravarNotas([d], detalheLido); }
 
-async function lerDetalheNota(nfId) {
-    const r = await zenErpGet(`/fiscal/outgoingInvoice/${nfId}`, {});
-    return r.data?.data || r.data || null;
-}
-
-// Copia do Zen as notas de saída desde FATURADOS_DESDE (no máx. 1x a cada 2 min). As novas (ou sem
-// transportadora/cidade na listagem) são lidas por inteiro, até 40 por vez.
+// Copia do Zen as notas de saída, um dia por vez (igual à planilha de Faturamento: date=ge;date=le),
+// desde o último dia já copiado (refaz sempre os 2 últimos) até hoje. Respeita um tempo máximo por
+// chamada: o que não deu tempo continua na próxima. Depois lê por inteiro as notas novas (até 24).
+// No máx. 1x a cada 2 min (o botão atualizar força).
+const hojeSP = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+const somarDias = (iso, n) => { const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 let sincronizando = null;
 let ultimaSync = 0;
-function sincronizarNotas({ forcar = false } = {}) {
+function sincronizarNotas({ forcar = false, orcamentoMs = 9000 } = {}) {
     if (sincronizando) return sincronizando;
     if (!forcar && Date.now() - ultimaSync < 2 * 60 * 1000) return Promise.resolve();
+    const fim = Date.now() + orcamentoMs;
     sincronizando = (async () => {
         try {
-            const lista = [];
-            for (let first = 0; first < 3000; first += 100) {
-                const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `date=ge=${FATURADOS_DESDE}`, first, max: 100 });
-                const pagina = r.data?.data || r.data || [];
-                if (!Array.isArray(pagina)) break;
-                lista.push(...pagina);
-                if (pagina.length < 100) break;
-            }
-            for (const n of lista) {
-                if (!n?.id) continue;
-                await gravarNota(extrairDadosNota(n), false);
-            }
-            const { rows: faltam } = await pool.query(
-                `SELECT nf_id FROM notas_saida_envio
-                  WHERE NOT detalhe_lido AND numero IS NOT NULL AND data >= $1::date
-                    AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = notas_saida_envio.nf_id)
-                  ORDER BY data DESC LIMIT 40`, [FATURADOS_DESDE]);
-            let i = 0;
-            const trabalhador = async () => {
-                while (i < faltam.length) {
-                    const { nf_id: id } = faltam[i];
-                    i += 1;
-                    try { const d = await lerDetalheNota(id); if (d) await gravarNota({ ...extrairDadosNota(d), nf_id: id }, true); }
-                    catch (e) { console.warn(`[envios] detalhe da nota ${id}:`, e?.response?.status || e.message); }
+            const { rows: [st] } = await pool.query(`SELECT ultimo_dia::text AS ultimo_dia FROM envios_sync WHERE id = 1`);
+            const hoje = hojeSP();
+            let dia = st?.ultimo_dia ? somarDias(st.ultimo_dia, -1) : FATURADOS_DESDE;
+            if (dia < FATURADOS_DESDE) dia = FATURADOS_DESDE;
+            let completo = true;
+            for (; dia <= hoje; dia = somarDias(dia, 1)) {
+                if (Date.now() > fim) { completo = false; break; }
+                const lista = [];
+                for (let first = 0; first < 2000; first += 100) {
+                    const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `date=ge=${dia};date=le=${dia}`, first, max: 100 });
+                    const pagina = r.data?.data || r.data || [];
+                    if (!Array.isArray(pagina)) break;
+                    lista.push(...pagina);
+                    if (pagina.length < 100) break;
                 }
-            };
-            await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador()]);
-            ultimaSync = Date.now();
+                await gravarNotas(lista.filter((n) => n?.id).map(extrairDadosNota), false);
+                await pool.query(
+                    `INSERT INTO envios_sync (id, ultimo_dia, atualizado_em) VALUES (1, $1, NOW())
+                     ON CONFLICT (id) DO UPDATE SET ultimo_dia = GREATEST(envios_sync.ultimo_dia, EXCLUDED.ultimo_dia), atualizado_em = NOW()`, [dia]);
+            }
+            const restante = fim - Date.now();
+            if (restante > 1500) {
+                const { rows: faltam } = await pool.query(
+                    `SELECT nf_id FROM notas_saida_envio
+                      WHERE NOT detalhe_lido AND numero IS NOT NULL AND data >= $1::date
+                        AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = notas_saida_envio.nf_id)
+                      ORDER BY data DESC LIMIT 24`, [FATURADOS_DESDE]);
+                let i = 0;
+                const lidas = [];
+                const trabalhador = async () => {
+                    while (i < faltam.length && Date.now() < fim) {
+                        const { nf_id: id } = faltam[i];
+                        i += 1;
+                        try { const d = await lerDetalheNota(id); if (d) lidas.push({ ...extrairDadosNota(d), nf_id: id }); }
+                        catch (e) { console.warn(`[envios] detalhe da nota ${id}:`, e?.response?.status || e.message); }
+                    }
+                };
+                await Promise.all([1, 2, 3, 4, 5, 6].map(trabalhador));
+                await gravarNotas(lidas, true);
+            }
+            if (completo) ultimaSync = Date.now();
         } catch (e) {
             console.warn('[envios] sincronizar notas de saída:', e?.response?.data || e.message);
         } finally {
@@ -252,7 +284,8 @@ function sincronizarNotas({ forcar = false } = {}) {
 // Notas disponíveis (fora de envio) com a transportadora final (da nota ou, sem ela, a da ordem no WMS)
 const SQL_NOTAS = `
     SELECT n.nf_id, n.numero AS nf_numero, n.serie AS nf_serie, n.data, n.status, n.tags,
-           COALESCE(NULLIF(TRIM(n.transportadora), ''), NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
+           COALESCE(NULLIF(TRIM(n.transportadora_manual), ''), NULLIF(TRIM(n.transportadora), ''), NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
+           n.transportadora AS transportadora_nota, n.transportadora_manual,
            COALESCE(n.cliente, p.cliente_nome) AS cliente_nome, n.cidade, n.uf,
            COALESCE(n.volumes, p.volume_quantidade, NULLIF((SELECT COUNT(*) FROM volumes_conferidos v WHERE v.pedido_id = p.id)::int, 0)) AS volumes,
            n.peso_liquido, n.peso_bruto, n.valor, n.redespacho, p.id AS pedido_id, p.numero_erp
@@ -364,6 +397,41 @@ router.post('/', async (req, res) => {
     } catch (erro) {
         console.error('[envios] criar:', erro);
         res.status(500).json({ erro: 'Falha ao criar o envio.' });
+    }
+});
+
+// Lista de transportadoras para "Transferir nota" (as das notas, dos envios e Tekweld)
+const TRANSPORTADORAS_FIXAS = String(process.env.ENVIOS_TRANSPORTADORAS_EXTRAS || 'Tekweld').split(',').map((t) => t.trim()).filter(Boolean);
+router.get('/transportadoras', async (req, res) => {
+    try {
+        const { rows } = await pool.query(
+            `SELECT nome FROM (
+                SELECT NULLIF(TRIM(transportadora), '') AS nome FROM notas_saida_envio
+                UNION SELECT NULLIF(TRIM(transportadora_manual), '') FROM notas_saida_envio
+                UNION SELECT NULLIF(TRIM(transportadora_nome), '') FROM envios
+                UNION SELECT NULLIF(TRIM(transportadora_nome), '') FROM pedidos WHERE criado_em > NOW() - INTERVAL '120 days'
+             ) t WHERE nome IS NOT NULL`);
+        const nomes = new Map();
+        [...TRANSPORTADORAS_FIXAS, ...rows.map((r) => r.nome)].forEach((n) => { const k = semAcento(n); if (!nomes.has(k)) nomes.set(k, n); });
+        res.json([...nomes.values()].sort((a, b) => a.localeCompare(b, 'pt-BR')));
+    } catch (erro) {
+        console.error('[envios] transportadoras:', erro);
+        res.status(500).json({ erro: 'Falha ao listar as transportadoras.' });
+    }
+});
+
+// Transferir a nota para outra transportadora (só no WMS; vazio = volta para a da nota)
+router.post('/notas/:nfId(\\d+)/transportadora', async (req, res) => {
+    try {
+        const nome = String(req.body?.transportadora || '').trim().slice(0, 150) || null;
+        const { rowCount } = await pool.query(
+            `UPDATE notas_saida_envio SET transportadora_manual = $2, transportadora_manual_por = $3 WHERE nf_id = $1`,
+            [req.params.nfId, nome, nome ? quem(req) : null]);
+        if (!rowCount) return res.status(404).json({ erro: 'Nota não encontrada.' });
+        res.json({ nfId: Number(req.params.nfId), transportadora: nome });
+    } catch (erro) {
+        console.error('[envios] transferir:', erro);
+        res.status(500).json({ erro: 'Falha ao transferir a nota.' });
     }
 });
 

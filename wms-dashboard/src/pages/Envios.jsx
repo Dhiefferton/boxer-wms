@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch } from 'lucide-react';
+import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch, Shuffle } from 'lucide-react';
 import { api } from '../api.js';
 import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
 import { imprimirMinuta, imprimirEtiquetas, totaisEnvio, numeroEnvio } from '../lib/impressaoEnvio.js';
@@ -45,13 +45,40 @@ function MontarEnvio({ abrir, abas }) {
     const [marcadas, setMarcadas] = useState(new Set());
     const [busca, setBusca] = useState('');
     const [criando, setCriando] = useState(false);
+    const [atualizando, setAtualizando] = useState(false);
+    const [transportadoras, setTransportadoras] = useState([]);
+    const [transferir, setTransferir] = useState(null); // { ids: [...], destino }
 
+    // Mantém a lista na tela enquanto busca as notas novas (01/12/2026: a 1ª carga demorava)
     function carregar(forcar = false) {
-        setOrdens(null);
         setErro(null);
-        api.get(`/envios/disponiveis${forcar ? '?atualizar=1' : ''}`).then(setOrdens).catch((e) => { setErro(e.message); setOrdens([]); });
+        setAtualizando(true);
+        return api.get(`/envios/disponiveis${forcar ? '?atualizar=1' : ''}`)
+            .then(setOrdens)
+            .catch((e) => { setErro(e.message); setOrdens((o) => o || []); })
+            .finally(() => setAtualizando(false));
     }
-    useEffect(() => carregar(), []);
+    useEffect(() => {
+        carregar();
+        api.get('/envios/transportadoras').then(setTransportadoras).catch(() => {});
+    }, []);
+
+    // Transferir nota(s) para outra transportadora: entram na lista da transportadora escolhida, já marcadas
+    async function confirmarTransferencia() {
+        if (!transferir?.destino || !transferir.ids.length) return;
+        setErro(null);
+        try {
+            for (const id of transferir.ids) await api.post(`/envios/notas/${id}/transportadora`, { transportadora: transferir.destino });
+            const destino = transferir.destino;
+            const ids = transferir.ids;
+            setTransferir(null);
+            await carregar();
+            setTransp(destino);
+            setMarcadas(new Set(ids));
+        } catch (e) {
+            setErro(e.message);
+        }
+    }
 
     const porTransp = useMemo(() => {
         const m = new Map();
@@ -98,10 +125,22 @@ function MontarEnvio({ abrir, abas }) {
                         {porTransp.map(([nome, os]) => <option key={nome} value={nome}>{nome} ({os.length})</option>)}
                     </select>
                 )}
-                <button onClick={() => carregar(true)} title="Buscar notas novas no Zen"><RotateCw size={14} /></button>
+                <button onClick={() => carregar(true)} title="Buscar notas novas no Zen" disabled={atualizando}><RotateCw size={14} /></button>
+                {atualizando && ordens !== null && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Buscando notas novas no Zen...</span>}
             </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
-            {ordens === null ? <p>Carregando as notas de saída do Zen...</p> : porTransp.length === 0 ? (
+            {transferir && (
+                <div className="card" style={{ marginBottom: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', border: '1px solid var(--accent-text)' }}>
+                    <b style={{ fontSize: 13 }}>Transferir {transferir.ids.length} nota(s) para:</b>
+                    <select value={transferir.destino} onChange={(e) => setTransferir((t) => ({ ...t, destino: e.target.value }))} style={{ minWidth: 280 }} autoFocus>
+                        <option value="">Escolha a transportadora</option>
+                        {transportadoras.filter((t) => t !== transp).map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                    <button className="primary" disabled={!transferir.destino} onClick={confirmarTransferencia}>Transferir</button>
+                    <button onClick={() => setTransferir(null)}>Cancelar</button>
+                </div>
+            )}
+            {ordens === null ? <p>Carregando as notas de saída do Zen (a primeira vez pode levar alguns segundos)...</p> : porTransp.length === 0 ? (
                 <div className="card">
                     <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma nota de saída (a partir de 01/12/2026) fora de envio. Correio e Próprio nominal não entram.</p>
                 </div>
@@ -119,6 +158,9 @@ function MontarEnvio({ abrir, abas }) {
                             </label>
                             <input placeholder="Buscar nota, ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
                             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} nota(s) · {volumesMarcados} volume(s)</span>
+                            <button disabled={!marcadas.size} onClick={() => setTransferir({ ids: [...marcadas], destino: '' })} title="Passar as notas marcadas para outra transportadora">
+                                <Shuffle size={14} /> Transferir ({marcadas.size})
+                            </button>
                             <button className="primary" disabled={!marcadas.size || criando} onClick={criar}>
                                 <Send size={14} /> {criando ? 'Criando e lendo as notas...' : `Criar envio (${marcadas.size})`}
                             </button>
@@ -130,6 +172,7 @@ function MontarEnvio({ abrir, abas }) {
                                     <th style={{ padding: 8 }}>Nota fiscal</th><th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Cliente</th>
                                     <th style={{ padding: 8 }}>Cidade/UF</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
                                     <th style={{ padding: 8 }}>Emissão</th>
+                                    <th style={{ padding: 8 }} />
                                 </tr>
                             </thead>
                             <tbody>
@@ -142,6 +185,11 @@ function MontarEnvio({ abrir, abas }) {
                                         <td style={{ padding: 8 }}>{[o.cidade, o.uf].filter(Boolean).join(' - ') || '—'}</td>
                                         <td style={{ padding: 8, textAlign: 'right' }}>{o.volumes || '—'}</td>
                                         <td style={{ padding: 8, color: 'var(--text-muted)' }}>{o.data ? new Date(`${String(o.data).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR') : '—'}</td>
+                                        <td style={{ padding: 8, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                            {o.transportadora_manual && <span className="badge accent" title={`Na nota: ${o.transportadora_nota || 'sem transportadora'}`} style={{ marginRight: 6 }}>transferida</span>}
+                                            <button title="Transferir para outra transportadora" style={{ padding: '4px 8px' }}
+                                                onClick={(e) => { e.stopPropagation(); setTransferir({ ids: [o.nf_id], destino: '' }); }}><Shuffle size={13} /></button>
+                                        </td>
                                     </tr>
                                 ))}
                             </tbody>
