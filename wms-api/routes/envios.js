@@ -79,6 +79,13 @@ function garantirEstrutura() {
             CREATE INDEX IF NOT EXISTS idx_envio_pedidos_envio ON envio_pedidos(envio_id);
             ALTER TABLE envios ENABLE ROW LEVEL SECURITY;
             ALTER TABLE envio_pedidos ENABLE ROW LEVEL SECURITY;
+            CREATE TABLE IF NOT EXISTS pedido_notas_cache (
+                pedido_id UUID PRIMARY KEY REFERENCES pedidos(id) ON DELETE CASCADE,
+                nf_id BIGINT,
+                nf_numero TEXT,
+                lido_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            ALTER TABLE pedido_notas_cache ENABLE ROW LEVEL SECURITY;
             ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS faturado_em TIMESTAMPTZ;
             CREATE OR REPLACE FUNCTION wms_marca_faturado_em() RETURNS trigger LANGUAGE plpgsql AS $f$
             BEGIN
@@ -136,6 +143,42 @@ async function notaDaOrdem(outgoingListId) {
     return nota;
 }
 
+const numeroDaNota = (n) => {
+    const v = primeiro(n?.number, n?.invoiceNumber, n?.documentNumber, n?.numero);
+    return v != null ? String(v) : null;
+};
+
+// Número da NF de cada ordem da lista "Montar envio" (01/12/2026): guarda em pedido_notas_cache.
+// Só a listagem do Zen (1 chamada por ordem), 4 em paralelo, até `limite` ordens e `orcamentoMs`.
+// Ordem sem nota ainda é reconsultada depois de 3 minutos.
+async function preencherNumerosNf(linhas, { limite = 40, orcamentoMs = 15000 } = {}) {
+    const fim = Date.now() + orcamentoMs;
+    const alvo = linhas.filter((l) => !l.nf_numero && l.outgoing_list_id
+        && (!l.nf_lido_em || Date.now() - new Date(l.nf_lido_em).getTime() > 3 * 60 * 1000)).slice(0, limite);
+    let i = 0;
+    async function trabalhador() {
+        while (i < alvo.length && Date.now() < fim) {
+            const l = alvo[i];
+            i += 1;
+            try {
+                const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `outgoingList.id==${l.outgoing_list_id}`, max: 5 });
+                const lista = r.data?.data || r.data || [];
+                const notas = (Array.isArray(lista) ? lista : []).filter((n) => !/CANCEL/i.test(String(n?.status || '')));
+                const nota = notas[0] || null;
+                l.nf_numero = nota ? numeroDaNota(nota) : null;
+                await pool.query(
+                    `INSERT INTO pedido_notas_cache (pedido_id, nf_id, nf_numero, lido_em) VALUES ($1, $2, $3, NOW())
+                     ON CONFLICT (pedido_id) DO UPDATE SET nf_id = EXCLUDED.nf_id, nf_numero = EXCLUDED.nf_numero, lido_em = NOW()`,
+                    [l.id, nota?.id ?? null, l.nf_numero]
+                );
+            } catch (erro) {
+                console.warn(`[envios] numero da NF da ordem ${l.numero_erp}:`, erro?.response?.data || erro.message);
+            }
+        }
+    }
+    await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador()]);
+}
+
 function extrairDadosNota(nota) {
     const pessoa = nota.person || nota.customer || nota.recipient || nota.receiver || {};
     const endereco = nota.deliveryAddress || nota.shippingAddress || pessoa.address || pessoa.mainAddress || nota.address || {};
@@ -185,6 +228,13 @@ async function lerNotas(linhas) {
                       WHERE id = $1`,
                     [l.id, d.nf_id, d.nf_numero, d.nf_serie, d.cidade, d.uf, d.volumes, d.peso_liquido, d.peso_bruto, d.valor, d.redespacho]
                 );
+                if (l.pedido_id) {
+                    await pool.query(
+                        `INSERT INTO pedido_notas_cache (pedido_id, nf_id, nf_numero, lido_em) VALUES ($1, $2, $3, NOW())
+                         ON CONFLICT (pedido_id) DO UPDATE SET nf_id = EXCLUDED.nf_id, nf_numero = EXCLUDED.nf_numero, lido_em = NOW()`,
+                        [l.pedido_id, d.nf_id, d.nf_numero]
+                    ).catch(() => {});
+                }
             } catch (erro) {
                 console.warn(`[envios] nota da ordem ${l.numero_erp}:`, erro?.response?.data || erro.message);
                 await pool.query(`UPDATE envio_pedidos SET nota_erro = $2, nota_lida_em = NOW() WHERE id = $1`,
@@ -208,7 +258,7 @@ async function inserirPedidos(envioId, pedidoIds) {
     );
     if (!rows.length) return [];
     const { rows: comRomaneio } = await pool.query(
-        `SELECT ep.id, ep.numero_erp, p.outgoing_list_id FROM envio_pedidos ep JOIN pedidos p ON p.id = ep.pedido_id WHERE ep.id = ANY($1::int[])`,
+        `SELECT ep.id, ep.pedido_id, ep.numero_erp, p.outgoing_list_id FROM envio_pedidos ep JOIN pedidos p ON p.id = ep.pedido_id WHERE ep.id = ANY($1::int[])`,
         [rows.map((r) => r.id)]
     );
     await lerNotas(comRomaneio);
@@ -241,9 +291,10 @@ router.get('/disponiveis', async (req, res) => {
     try {
         const { rows } = await pool.query(
             `SELECT p.id, p.numero_erp, p.cliente_nome, COALESCE(NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
-                    p.etapa_separacao, p.outgoing_list_id, p.criado_em,
+                    p.etapa_separacao, p.outgoing_list_id, p.criado_em, nc.nf_numero, nc.lido_em AS nf_lido_em,
                     COALESCE(p.volume_quantidade, (SELECT COUNT(*) FROM volumes_conferidos v WHERE v.pedido_id = p.id))::int AS volumes
                FROM pedidos p
+               LEFT JOIN pedido_notas_cache nc ON nc.pedido_id = p.id
               WHERE p.etapa_separacao = ANY($1::text[])
                 AND p.outgoing_list_id IS NOT NULL
                 AND COALESCE(p.faturado_em, (SELECT MAX(l.liberado_em) FROM liberacoes_embarque l WHERE l.pedido_id = p.id))
@@ -252,7 +303,8 @@ router.get('/disponiveis', async (req, res) => {
               ORDER BY transportadora_nome, p.criado_em`,
             [ETAPAS_FATURADAS, FATURADOS_DESDE]
         );
-        res.json(rows);
+        await preencherNumerosNf(rows);
+        res.json(rows.map(({ nf_lido_em, outgoing_list_id, ...r }) => r));
     } catch (erro) {
         console.error('[envios] disponiveis:', erro);
         res.status(500).json({ erro: 'Falha ao listar as ordens disponíveis.' });
@@ -348,7 +400,7 @@ router.post('/:id/atualizar-notas', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         const { rows } = await pool.query(
-            `SELECT ep.id, ep.numero_erp, p.outgoing_list_id FROM envio_pedidos ep JOIN pedidos p ON p.id = ep.pedido_id WHERE ep.envio_id = $1`, [id]);
+            `SELECT ep.id, ep.pedido_id, ep.numero_erp, p.outgoing_list_id FROM envio_pedidos ep JOIN pedidos p ON p.id = ep.pedido_id WHERE ep.envio_id = $1`, [id]);
         if (!rows.length) return res.status(404).json({ erro: 'Envio sem ordens.' });
         await lerNotas(rows);
         res.json(await detalhar(id));

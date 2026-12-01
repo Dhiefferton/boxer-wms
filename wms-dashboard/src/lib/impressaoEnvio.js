@@ -4,7 +4,9 @@
 // Abre uma janela só com o documento e chama a impressão dela -
 // não depende do CSS do dashboard.
 // ============================================================
-import JsBarcode from 'jsbarcode';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { QRCodeSVG } from 'qrcode.react';
 import logoBoxer from '../assets/logo-boxer.svg';
 
 export const REMETENTE = {
@@ -22,11 +24,9 @@ const dataBr = (v) => (v ? new Date(v).toLocaleDateString('pt-BR') : '');
 const dataHoraBr = (v) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '');
 export const numeroEnvio = (id) => String(id).padStart(6, '0');
 
-function codigoBarras(texto, opcoes = {}) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    JsBarcode(svg, texto, { format: 'CODE128', displayValue: false, margin: 0, height: 40, width: 1.6, ...opcoes });
-    svg.setAttribute('preserveAspectRatio', 'none');
-    return svg.outerHTML;
+// 01/12/2026: QR code no lugar do código de barras (minuta e etiquetas), a pedido do Dhiefferton
+function qrCode(texto) {
+    return renderToStaticMarkup(createElement(QRCodeSVG, { value: String(texto), size: 256, level: 'M', marginSize: 0 }));
 }
 
 export function documentoHtml(titulo, css, corpo) {
@@ -70,9 +70,9 @@ body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; font-s
 .titulo { text-align: center; flex: 1; }
 .titulo h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
 .titulo p { margin: 2px 0 0; color: #555; font-size: 11px; }
-.cod { text-align: right; width: 230px; }
-.cod svg { width: 220px; height: 38px; }
-.cod div { font-weight: 700; font-size: 12px; letter-spacing: 1px; }
+.cod { text-align: center; width: 120px; }
+.cod svg { width: 70px; height: 70px; display: block; margin: 0 auto 2px; }
+.cod div { font-weight: 700; font-size: 11px; letter-spacing: 1px; }
 .blocos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
 .bloco { border: 1px solid #999; border-radius: 4px; padding: 5px 8px; }
 .bloco h3 { margin: 0 0 3px; font-size: 10px; text-transform: uppercase; color: #1d3fd6; letter-spacing: .5px; }
@@ -119,7 +119,7 @@ export function imprimirMinuta(envio) {
         <div class="topo">
             <img src="${logoUrl()}" alt="Boxer">
             <div class="titulo"><h1>MINUTA DE EMBARQUE Nº ${numero}</h1><p>Criada em ${dataHoraBr(envio.criado_em)}${envio.criado_por ? ` por ${esc(envio.criado_por)}` : ''}</p></div>
-            <div class="cod">${codigoBarras(`ENV${numero}`)}<div>ENV${numero}</div></div>
+            <div class="cod">${qrCode(`ENV${numero}`)}<div>ENV${numero}</div></div>
         </div>
         <div class="blocos">
             <div class="bloco"><h3>Remetente</h3><div class="nome">${esc(REMETENTE.nome)}</div>
@@ -160,20 +160,21 @@ const CSS_ETIQUETA = `
 body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
 .etq { width: 10cm; height: 5cm; padding: 2mm 3mm; overflow: hidden; display: flex; flex-direction: column; page-break-after: always; break-after: page; }
 .etq:last-child { page-break-after: auto; break-after: auto; }
-.l1 { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5px solid #000; padding-bottom: 1mm; }
+.l1 { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5px solid #000; padding-bottom: 1mm; gap: 2mm; }
 .l1 img { height: 5mm; }
-.l1 .env { font-size: 9px; font-weight: 700; }
+.l1 .env { font-size: 9px; font-weight: 700; white-space: nowrap; }
 .l1 .transp { font-size: 9px; font-weight: 700; max-width: 5.2cm; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cliente { font-size: 12px; font-weight: 700; margin-top: 1mm; line-height: 1.15; max-height: 2.9em; overflow: hidden; }
-.cidade { font-size: 13px; font-weight: 700; margin-top: .5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meio { display: flex; align-items: flex-end; justify-content: space-between; margin-top: auto; }
-.docs { font-size: 10px; line-height: 1.3; }
+.corpo { flex: 1; min-height: 0; display: flex; gap: 3mm; margin-top: 1.5mm; }
+.qr { width: 3.3cm; height: 3.3cm; flex-shrink: 0; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cliente { font-size: 11px; font-weight: 700; line-height: 1.15; max-height: 2.35em; overflow: hidden; }
+.cidade { font-size: 11px; font-weight: 700; margin-top: .5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.docs { font-size: 10px; line-height: 1.25; margin-top: auto; }
 .docs b { font-size: 15px; }
-.vol { text-align: right; line-height: 1; }
-.vol span { display: block; font-size: 8px; font-weight: 700; letter-spacing: .5px; }
-.vol b { font-size: 26px; }
-.barras { margin-top: 1mm; height: 9mm; }
-.barras svg { width: 100%; height: 9mm; }
+.vol { line-height: 1; margin-top: 1mm; display: flex; align-items: baseline; gap: 2mm; }
+.vol span { font-size: 8px; font-weight: 700; letter-spacing: .5px; }
+.vol b { font-size: 24px; }
 `;
 
 export function imprimirEtiquetas(envio, apenasPedidoId = null) {
@@ -187,13 +188,15 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
             etiquetas.push(`
                 <div class="etq">
                     <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="transp">${esc(envio.transportadora_nome)}</span></div>
-                    <div class="cliente">${esc(p.cliente_nome)}</div>
-                    <div class="cidade">${esc(p.cidade || '')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
-                    <div class="meio">
-                        <div class="docs">NF <b>${esc(p.nf_numero || '—')}</b><br>Ordem ${esc(p.numero_erp)}</div>
-                        <div class="vol"><span>VOLUME</span><b>${v}/${total}</b></div>
+                    <div class="corpo">
+                        <div class="qr">${qrCode(codigo)}</div>
+                        <div class="info">
+                            <div class="cliente">${esc(p.cliente_nome)}</div>
+                            <div class="cidade">${esc(p.cidade || '')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
+                            <div class="docs">NF <b>${esc(p.nf_numero || '—')}</b><br>Ordem ${esc(p.numero_erp)}</div>
+                            <div class="vol"><span>VOLUME</span><b>${v}/${total}</b></div>
+                        </div>
                     </div>
-                    <div class="barras">${codigoBarras(codigo, { height: 34, width: 1.4 })}</div>
                 </div>`);
         }
     }

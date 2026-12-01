@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send } from 'lucide-react';
+import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch } from 'lucide-react';
 import { api } from '../api.js';
 import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
 import { imprimirMinuta, imprimirEtiquetas, totaisEnvio, numeroEnvio } from '../lib/impressaoEnvio.js';
@@ -63,7 +63,7 @@ function MontarEnvio({ abrir, abas }) {
     const lista = useMemo(() => {
         const t = busca.trim().toLowerCase();
         return (porTransp.find(([n]) => n === transp)?.[1] || [])
-            .filter((o) => !t || String(o.numero_erp).includes(t) || String(o.cliente_nome || '').toLowerCase().includes(t));
+            .filter((o) => !t || String(o.numero_erp).includes(t) || String(o.nf_numero || '').includes(t) || String(o.cliente_nome || '').toLowerCase().includes(t));
     }, [porTransp, transp, busca]);
     const todasMarcadas = lista.length > 0 && lista.every((o) => marcadas.has(o.id));
     const volumesMarcados = (ordens || []).filter((o) => marcadas.has(o.id)).reduce((t, o) => t + (o.volumes || 0), 0);
@@ -101,7 +101,7 @@ function MontarEnvio({ abrir, abas }) {
                 <button onClick={carregar} title="Atualizar"><RotateCw size={14} /></button>
             </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
-            {ordens === null ? <p>Carregando ordens faturadas...</p> : porTransp.length === 0 ? (
+            {ordens === null ? <p>Carregando ordens faturadas e números das notas...</p> : porTransp.length === 0 ? (
                 <div className="card">
                     <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada (a partir de 01/12/2026) fora de envio.</p>
                 </div>
@@ -117,7 +117,7 @@ function MontarEnvio({ abrir, abas }) {
                                 })} />
                                 Selecionar todas
                             </label>
-                            <input placeholder="Buscar ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                            <input placeholder="Buscar ordem, nota ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
                             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} ordem(ns) · {volumesMarcados} volume(s)</span>
                             <button className="primary" disabled={!marcadas.size || criando} onClick={criar}>
                                 <Send size={14} /> {criando ? 'Criando e lendo as notas...' : `Criar envio (${marcadas.size})`}
@@ -127,7 +127,7 @@ function MontarEnvio({ abrir, abas }) {
                             <thead>
                                 <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
                                     <th style={{ padding: '8px 14px', width: 30 }} />
-                                    <th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Cliente</th>
+                                    <th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Nota fiscal</th><th style={{ padding: 8 }}>Cliente</th>
                                     <th style={{ padding: 8 }}>Etapa</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
                                     <th style={{ padding: 8 }}>Data</th>
                                 </tr>
@@ -137,6 +137,7 @@ function MontarEnvio({ abrir, abas }) {
                                     <tr key={o.id} onClick={() => alternar(o.id)} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer', background: marcadas.has(o.id) ? 'var(--accent-bg)' : undefined }}>
                                         <td style={{ padding: '8px 14px' }}><input type="checkbox" checked={marcadas.has(o.id)} readOnly /></td>
                                         <td style={{ padding: 8, fontWeight: 600 }}>{o.numero_erp}</td>
+                                        <td style={{ padding: 8, fontWeight: 600 }}>{o.nf_numero || <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>}</td>
                                         <td style={{ padding: 8 }}>{o.cliente_nome || '—'}</td>
                                         <td style={{ padding: 8 }}><span className={`badge ${o.etapa_separacao === 'embarque_liberado' ? 'success' : 'neutro'}`}>{o.etapa_separacao === 'embarque_liberado' ? 'Embarque liberado' : 'Faturada'}</span></td>
                                         <td style={{ padding: 8, textAlign: 'right' }}>{o.volumes || '—'}</td>
@@ -219,6 +220,23 @@ function DetalheEnvio({ id, voltar }) {
     const aberto = envio.status === 'aberto';
     const semNota = envio.pedidos.filter((p) => !p.nf_numero).length;
 
+    // Diagnóstico (01/12/2026): mostra o JSON da nota que veio do Zen, para acertar os campos que vieram vazios
+    async function verNotaBruta(p) {
+        const janela = window.open('', '_blank', 'width=900,height=700');
+        if (!janela) { alert('Libere pop-ups para o WMS.'); return; }
+        janela.document.write('<pre style="font:12px monospace;white-space:pre-wrap">Carregando...</pre>');
+        try {
+            const r = await api.get(`/envios/${id}/nota-bruta/${p.pedido_id}`);
+            janela.document.body.innerHTML = '';
+            const pre = janela.document.createElement('pre');
+            pre.style.cssText = 'font:12px monospace;white-space:pre-wrap';
+            pre.textContent = `NF ${p.nf_numero} · ordem ${p.numero_erp}\n\n` + JSON.stringify(r, null, 2);
+            janela.document.body.appendChild(pre);
+        } catch (e) {
+            janela.document.body.textContent = e.message;
+        }
+    }
+
     async function abrirAcrescentar() {
         setMarcadas(new Set());
         const todas = await api.get('/envios/disponiveis').catch((e) => { setErro(e.message); return []; });
@@ -297,7 +315,7 @@ function DetalheEnvio({ id, voltar }) {
                     {acrescentar.length === 0 ? <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>Nenhuma ordem disponível dessa transportadora.</p> : acrescentar.map((o) => (
                         <label key={o.id} style={{ display: 'flex', gap: 8, fontSize: 13, padding: '4px 0', cursor: 'pointer' }}>
                             <input type="checkbox" checked={marcadas.has(o.id)} onChange={() => setMarcadas((s) => { const n = new Set(s); if (n.has(o.id)) n.delete(o.id); else n.add(o.id); return n; })} />
-                            <b>{o.numero_erp}</b> {o.cliente_nome} · {o.volumes || 0} vol.
+                            <b>{o.numero_erp}</b>{o.nf_numero ? ` · NF ${o.nf_numero}` : ''} · {o.cliente_nome} · {o.volumes || 0} vol.
                         </label>
                     ))}
                 </div>
@@ -327,6 +345,9 @@ function DetalheEnvio({ id, voltar }) {
                                 <td style={{ padding: 8, textAlign: 'right' }}>{p.valor != null ? moeda(p.valor) : '—'}</td>
                                 <td style={{ padding: 8 }}>{p.redespacho || ''}</td>
                                 <td style={{ padding: 8, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                                    {(!p.cidade || p.valor == null) && p.nf_numero && (
+                                        <button title="Ver os dados da nota no Zen (diagnóstico)" onClick={() => verNotaBruta(p)} style={{ padding: '4px 8px', marginRight: 4 }}><FileSearch size={13} /></button>
+                                    )}
                                     <button title="Etiquetas desta ordem" onClick={() => imprimirEtiquetas(envio, p.pedido_id)} style={{ padding: '4px 8px' }}><Tags size={13} /></button>
                                     {aberto && (
                                         <button title="Tirar do envio" disabled={!!ocupado} style={{ padding: '4px 8px', marginLeft: 4, color: 'var(--danger-text)' }}
