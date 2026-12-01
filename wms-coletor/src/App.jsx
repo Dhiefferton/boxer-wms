@@ -15,6 +15,7 @@ import AlmoxGuardar from './pages/AlmoxGuardar.jsx';
 import AlmoxReposicao from './pages/AlmoxReposicao.jsx';
 import NfDevolucao from './pages/NfDevolucao.jsx';
 import ConferenciaErp from './pages/ConferenciaErp.jsx';
+import ConferenciaEnviosWms from './pages/ConferenciaEnviosWms.jsx';
 import ReimprimirEtiquetas from './pages/ReimprimirEtiquetas.jsx';
 import Pulmao from './pages/Pulmao.jsx';
 import TransferenciaDeposito from './pages/TransferenciaDeposito.jsx';
@@ -120,8 +121,17 @@ function ConteudoApp() {
                     </RotaProtegida>
                 }
             />
+            {/* 01/12/2026: conferência por envio do WMS (etiquetas de volume do WMS); a antiga (Zen / por ordem) fica em /conferencia-erp-antiga */}
             <Route
                 path="/conferencia-erp"
+                element={
+                    <RotaProtegida permissao="col.conferencia">
+                        <ConferenciaEnviosWms />
+                    </RotaProtegida>
+                }
+            />
+            <Route
+                path="/conferencia-erp-antiga"
                 element={
                     <RotaProtegida permissao="col.conferencia">
                         <ConferenciaErp />

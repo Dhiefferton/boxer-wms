@@ -181,7 +181,7 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
     const numero = numeroEnvio(envio.id);
     const etiquetas = [];
     for (const p of envio.pedidos || []) {
-        if (apenasPedidoId && p.pedido_id !== apenasPedidoId) continue;
+        if (apenasPedidoId && p.linha_id !== apenasPedidoId && p.id !== apenasPedidoId) continue;
         const total = Math.max(1, Number(p.volumes) || 1);
         for (let v = 1; v <= total; v++) {
             const codigo = `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;

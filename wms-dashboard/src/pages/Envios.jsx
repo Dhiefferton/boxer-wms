@@ -46,12 +46,12 @@ function MontarEnvio({ abrir, abas }) {
     const [busca, setBusca] = useState('');
     const [criando, setCriando] = useState(false);
 
-    function carregar() {
+    function carregar(forcar = false) {
         setOrdens(null);
         setErro(null);
-        api.get('/envios/disponiveis').then(setOrdens).catch((e) => { setErro(e.message); setOrdens([]); });
+        api.get(`/envios/disponiveis${forcar ? '?atualizar=1' : ''}`).then(setOrdens).catch((e) => { setErro(e.message); setOrdens([]); });
     }
-    useEffect(carregar, []);
+    useEffect(() => carregar(), []);
 
     const porTransp = useMemo(() => {
         const m = new Map();
@@ -63,10 +63,10 @@ function MontarEnvio({ abrir, abas }) {
     const lista = useMemo(() => {
         const t = busca.trim().toLowerCase();
         return (porTransp.find(([n]) => n === transp)?.[1] || [])
-            .filter((o) => !t || String(o.numero_erp).includes(t) || String(o.nf_numero || '').includes(t) || String(o.cliente_nome || '').toLowerCase().includes(t));
+            .filter((o) => !t || String(o.numero_erp || '').includes(t) || String(o.nf_numero || '').includes(t) || String(o.cliente_nome || '').toLowerCase().includes(t));
     }, [porTransp, transp, busca]);
-    const todasMarcadas = lista.length > 0 && lista.every((o) => marcadas.has(o.id));
-    const volumesMarcados = (ordens || []).filter((o) => marcadas.has(o.id)).reduce((t, o) => t + (o.volumes || 0), 0);
+    const todasMarcadas = lista.length > 0 && lista.every((o) => marcadas.has(o.nf_id));
+    const volumesMarcados = (ordens || []).filter((o) => marcadas.has(o.nf_id)).reduce((t, o) => t + (o.volumes || 0), 0);
 
     function alternar(id) {
         setMarcadas((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -78,7 +78,7 @@ function MontarEnvio({ abrir, abas }) {
         setCriando(true);
         setErro(null);
         try {
-            const envio = await api.post('/envios', { transportadora: transp, pedidoIds: [...marcadas] });
+            const envio = await api.post('/envios', { transportadora: transp, notaIds: [...marcadas] });
             abrir(envio.id);
         } catch (e) {
             setErro(e.message);
@@ -98,12 +98,12 @@ function MontarEnvio({ abrir, abas }) {
                         {porTransp.map(([nome, os]) => <option key={nome} value={nome}>{nome} ({os.length})</option>)}
                     </select>
                 )}
-                <button onClick={carregar} title="Atualizar"><RotateCw size={14} /></button>
+                <button onClick={() => carregar(true)} title="Buscar notas novas no Zen"><RotateCw size={14} /></button>
             </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
-            {ordens === null ? <p>Carregando ordens faturadas e números das notas...</p> : porTransp.length === 0 ? (
+            {ordens === null ? <p>Carregando as notas de saída do Zen...</p> : porTransp.length === 0 ? (
                 <div className="card">
-                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada (a partir de 01/12/2026) fora de envio.</p>
+                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma nota de saída (a partir de 01/12/2026) fora de envio. Correio e Próprio nominal não entram.</p>
                 </div>
             ) : (
                 <>
@@ -112,13 +112,13 @@ function MontarEnvio({ abrir, abas }) {
                             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
                                 <input type="checkbox" checked={todasMarcadas} onChange={() => setMarcadas((s) => {
                                     const n = new Set(s);
-                                    lista.forEach((o) => (todasMarcadas ? n.delete(o.id) : n.add(o.id)));
+                                    lista.forEach((o) => (todasMarcadas ? n.delete(o.nf_id) : n.add(o.nf_id)));
                                     return n;
                                 })} />
                                 Selecionar todas
                             </label>
-                            <input placeholder="Buscar ordem, nota ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
-                            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} ordem(ns) · {volumesMarcados} volume(s)</span>
+                            <input placeholder="Buscar nota, ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+                            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} nota(s) · {volumesMarcados} volume(s)</span>
                             <button className="primary" disabled={!marcadas.size || criando} onClick={criar}>
                                 <Send size={14} /> {criando ? 'Criando e lendo as notas...' : `Criar envio (${marcadas.size})`}
                             </button>
@@ -127,21 +127,21 @@ function MontarEnvio({ abrir, abas }) {
                             <thead>
                                 <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
                                     <th style={{ padding: '8px 14px', width: 30 }} />
-                                    <th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Nota fiscal</th><th style={{ padding: 8 }}>Cliente</th>
-                                    <th style={{ padding: 8 }}>Etapa</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
-                                    <th style={{ padding: 8 }}>Data</th>
+                                    <th style={{ padding: 8 }}>Nota fiscal</th><th style={{ padding: 8 }}>Ordem</th><th style={{ padding: 8 }}>Cliente</th>
+                                    <th style={{ padding: 8 }}>Cidade/UF</th><th style={{ padding: 8, textAlign: 'right' }}>Volumes</th>
+                                    <th style={{ padding: 8 }}>Emissão</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {lista.map((o) => (
-                                    <tr key={o.id} onClick={() => alternar(o.id)} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer', background: marcadas.has(o.id) ? 'var(--accent-bg)' : undefined }}>
-                                        <td style={{ padding: '8px 14px' }}><input type="checkbox" checked={marcadas.has(o.id)} readOnly /></td>
-                                        <td style={{ padding: 8, fontWeight: 600 }}>{o.numero_erp}</td>
-                                        <td style={{ padding: 8, fontWeight: 600 }}>{o.nf_numero || <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>}</td>
+                                    <tr key={o.nf_id} onClick={() => alternar(o.nf_id)} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer', background: marcadas.has(o.nf_id) ? 'var(--accent-bg)' : undefined }}>
+                                        <td style={{ padding: '8px 14px' }}><input type="checkbox" checked={marcadas.has(o.nf_id)} readOnly /></td>
+                                        <td style={{ padding: 8, fontWeight: 700 }}>{o.nf_numero}</td>
+                                        <td style={{ padding: 8 }}>{o.numero_erp || <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                                         <td style={{ padding: 8 }}>{o.cliente_nome || '—'}</td>
-                                        <td style={{ padding: 8 }}><span className={`badge ${o.etapa_separacao === 'embarque_liberado' ? 'success' : 'neutro'}`}>{o.etapa_separacao === 'embarque_liberado' ? 'Embarque liberado' : 'Faturada'}</span></td>
+                                        <td style={{ padding: 8 }}>{[o.cidade, o.uf].filter(Boolean).join(' - ') || '—'}</td>
                                         <td style={{ padding: 8, textAlign: 'right' }}>{o.volumes || '—'}</td>
-                                        <td style={{ padding: 8, color: 'var(--text-muted)' }}>{new Date(o.criado_em).toLocaleDateString('pt-BR')}</td>
+                                        <td style={{ padding: 8, color: 'var(--text-muted)' }}>{o.data ? new Date(`${String(o.data).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR') : '—'}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -226,7 +226,7 @@ function DetalheEnvio({ id, voltar }) {
         if (!janela) { alert('Libere pop-ups para o WMS.'); return; }
         janela.document.write('<pre style="font:12px monospace;white-space:pre-wrap">Carregando...</pre>');
         try {
-            const r = await api.get(`/envios/${id}/nota-bruta/${p.pedido_id}`);
+            const r = await api.get(`/envios/nota-bruta/${p.nf_id}`);
             janela.document.body.innerHTML = '';
             const pre = janela.document.createElement('pre');
             pre.style.cssText = 'font:12px monospace;white-space:pre-wrap';
@@ -269,12 +269,12 @@ function DetalheEnvio({ id, voltar }) {
                     <button onClick={() => executar('notas', () => api.post(`/envios/${id}/atualizar-notas`, {}))} disabled={!!ocupado}>
                         <RefreshCw size={14} /> {ocupado === 'notas' ? 'Lendo notas no Zen...' : 'Reler notas no Zen'}
                     </button>
-                    {aberto && <button onClick={abrirAcrescentar} disabled={!!ocupado}><Plus size={14} /> Acrescentar ordens</button>}
+                    {aberto && <button onClick={abrirAcrescentar} disabled={!!ocupado}><Plus size={14} /> Acrescentar notas</button>}
                     {aberto && <button onClick={() => setSaida({ motorista: '', placa: '', coleta: '' })} disabled={!!ocupado}><Truck size={14} /> Registrar saída</button>}
                     {envio.status === 'saiu' && <button onClick={() => executar('reabrir', () => api.post(`/envios/${id}/reabrir`, {}))} disabled={!!ocupado}><Undo2 size={14} /> Reabrir</button>}
                     {aberto && (
                         <button style={{ color: 'var(--danger-text)' }} disabled={!!ocupado}
-                            onClick={() => window.confirm(`Cancelar o envio ${numeroEnvio(envio.id)}? As ordens voltam para "Montar envio".`)
+                            onClick={() => window.confirm(`Cancelar o envio ${numeroEnvio(envio.id)}? As notas voltam para "Montar envio".`)
                                 && executar('cancelar', async () => { await api.post(`/envios/${id}/cancelar`, {}); voltar(); })}>
                             <Ban size={14} /> Cancelar envio
                         </button>
@@ -282,7 +282,7 @@ function DetalheEnvio({ id, voltar }) {
                 </div>
                 {semNota > 0 && (
                     <p style={{ fontSize: 12, margin: '10px 0 0', color: 'var(--warning-text)' }}>
-                        {semNota} ordem(ns) sem número de nota. Confira se a nota já foi emitida no Zen e clique em "Reler notas no Zen".
+                        {semNota} linha(s) sem número de nota.
                     </p>
                 )}
                 {erro && <p style={{ fontSize: 13, margin: '10px 0 0', color: 'var(--danger-text)' }}>{erro}</p>}
@@ -305,17 +305,17 @@ function DetalheEnvio({ id, voltar }) {
             {acrescentar && (
                 <div className="card" style={{ marginBottom: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                        <b style={{ flex: 1 }}>Ordens faturadas de {envio.transportadora_nome} fora de envio</b>
+                        <b style={{ flex: 1 }}>Notas de {envio.transportadora_nome} fora de envio</b>
                         <button className="primary" disabled={!marcadas.size || !!ocupado}
-                            onClick={() => executar('acrescentar', async () => { const r = await api.post(`/envios/${id}/pedidos`, { pedidoIds: [...marcadas] }); setAcrescentar(null); return r; })}>
+                            onClick={() => executar('acrescentar', async () => { const r = await api.post(`/envios/${id}/pedidos`, { notaIds: [...marcadas] }); setAcrescentar(null); return r; })}>
                             {ocupado === 'acrescentar' ? 'Acrescentando...' : `Acrescentar (${marcadas.size})`}
                         </button>
                         <button onClick={() => setAcrescentar(null)}><X size={14} /></button>
                     </div>
-                    {acrescentar.length === 0 ? <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>Nenhuma ordem disponível dessa transportadora.</p> : acrescentar.map((o) => (
-                        <label key={o.id} style={{ display: 'flex', gap: 8, fontSize: 13, padding: '4px 0', cursor: 'pointer' }}>
-                            <input type="checkbox" checked={marcadas.has(o.id)} onChange={() => setMarcadas((s) => { const n = new Set(s); if (n.has(o.id)) n.delete(o.id); else n.add(o.id); return n; })} />
-                            <b>{o.numero_erp}</b>{o.nf_numero ? ` · NF ${o.nf_numero}` : ''} · {o.cliente_nome} · {o.volumes || 0} vol.
+                    {acrescentar.length === 0 ? <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>Nenhuma nota disponível dessa transportadora.</p> : acrescentar.map((o) => (
+                        <label key={o.nf_id} style={{ display: 'flex', gap: 8, fontSize: 13, padding: '4px 0', cursor: 'pointer' }}>
+                            <input type="checkbox" checked={marcadas.has(o.nf_id)} onChange={() => setMarcadas((s) => { const n = new Set(s); if (n.has(o.nf_id)) n.delete(o.nf_id); else n.add(o.nf_id); return n; })} />
+                            <b>NF {o.nf_numero}</b>{o.numero_erp ? ` · ordem ${o.numero_erp}` : ''} · {o.cliente_nome} · {o.volumes || 0} vol.
                         </label>
                     ))}
                 </div>
@@ -333,26 +333,26 @@ function DetalheEnvio({ id, voltar }) {
                     </thead>
                     <tbody>
                         {envio.pedidos.map((p) => (
-                            <tr key={p.pedido_id} style={{ borderTop: '1px solid var(--border)' }}>
+                            <tr key={p.linha_id} style={{ borderTop: '1px solid var(--border)' }}>
                                 <td style={{ padding: '8px 14px', fontWeight: 700 }}>
                                     {p.nf_numero || <span style={{ color: 'var(--warning-text)', fontWeight: 400 }}>{p.nota_erro || 'sem nota'}</span>}
                                 </td>
                                 <td style={{ padding: 8 }}>{p.numero_erp}</td>
                                 <td style={{ padding: 8 }}>{p.cliente_nome}</td>
                                 <td style={{ padding: 8 }}>{[p.cidade, p.uf].filter(Boolean).join(' - ') || '—'}</td>
-                                <td style={{ padding: 8, textAlign: 'right' }}>{p.volumes ?? '—'}</td>
+                                <td style={{ padding: 8, textAlign: 'right' }}>{p.volumes ?? '—'}{(p.volumes_conferidos || []).length > 0 && <div style={{ fontSize: 11, color: 'var(--success-text)' }}>{p.volumes_conferidos.length} conferido(s)</div>}</td>
                                 <td style={{ padding: 8, textAlign: 'right' }}>{kg(p.peso_bruto)}</td>
                                 <td style={{ padding: 8, textAlign: 'right' }}>{p.valor != null ? moeda(p.valor) : '—'}</td>
                                 <td style={{ padding: 8 }}>{p.redespacho || ''}</td>
                                 <td style={{ padding: 8, whiteSpace: 'nowrap', textAlign: 'right' }}>
-                                    {(!p.cidade || p.valor == null) && p.nf_numero && (
+                                    {(!p.cidade || p.valor == null) && p.nf_id && (
                                         <button title="Ver os dados da nota no Zen (diagnóstico)" onClick={() => verNotaBruta(p)} style={{ padding: '4px 8px', marginRight: 4 }}><FileSearch size={13} /></button>
                                     )}
-                                    <button title="Etiquetas desta ordem" onClick={() => imprimirEtiquetas(envio, p.pedido_id)} style={{ padding: '4px 8px' }}><Tags size={13} /></button>
+                                    <button title="Etiquetas desta nota" onClick={() => imprimirEtiquetas(envio, p.linha_id)} style={{ padding: '4px 8px' }}><Tags size={13} /></button>
                                     {aberto && (
                                         <button title="Tirar do envio" disabled={!!ocupado} style={{ padding: '4px 8px', marginLeft: 4, color: 'var(--danger-text)' }}
-                                            onClick={() => window.confirm(`Tirar a ordem ${p.numero_erp} do envio?`)
-                                                && executar('tirar', () => api.delete(`/envios/${id}/pedidos/${p.pedido_id}`))}>
+                                            onClick={() => window.confirm(`Tirar a NF ${p.nf_numero || p.numero_erp} do envio?`)
+                                                && executar('tirar', () => api.delete(`/envios/${id}/pedidos/${p.linha_id}`))}>
                                             <X size={13} />
                                         </button>
                                     )}
