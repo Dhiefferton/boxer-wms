@@ -28,19 +28,17 @@ export default function Envios() {
     const [envioId, setEnvioId] = useState(null);
 
     if (envioId) return <DetalheEnvio id={envioId} voltar={() => setEnvioId(null)} />;
-    return (
-        <div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-                <button className={aba === 'montar' ? 'primary' : ''} onClick={() => setAba('montar')}><Plus size={14} /> Montar envio</button>
-                <button className={aba === 'lista' ? 'primary' : ''} onClick={() => setAba('lista')}><Truck size={14} /> Envios</button>
-            </div>
-            {aba === 'montar' ? <MontarEnvio abrir={setEnvioId} /> : <ListaEnvios abrir={setEnvioId} />}
-        </div>
+    const abas = (
+        <>
+            <button className={aba === 'montar' ? 'primary' : ''} onClick={() => setAba('montar')}><Plus size={14} /> Montar envio</button>
+            <button className={aba === 'lista' ? 'primary' : ''} onClick={() => setAba('lista')}><Truck size={14} /> Envios</button>
+        </>
     );
+    return aba === 'montar' ? <MontarEnvio abrir={setEnvioId} abas={abas} /> : <ListaEnvios abrir={setEnvioId} abas={abas} />;
 }
 
 // ------------------------------------------------------------
-function MontarEnvio({ abrir }) {
+function MontarEnvio({ abrir, abas }) {
     const [ordens, setOrdens] = useState(null);
     const [erro, setErro] = useState(null);
     const [transp, setTransp] = useState('');
@@ -91,22 +89,24 @@ function MontarEnvio({ abrir }) {
 
     return (
         <div>
+            {/* 01/12/2026: transportadoras numa caixa suspensa ao lado dos botões (antes eram botões, um por transportadora) */}
+            <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+                {abas}
+                {porTransp.length > 0 && (
+                    <select value={transp} onChange={(e) => trocarTransp(e.target.value)} title="Transportadora"
+                        style={{ minWidth: 280, maxWidth: '100%' }}>
+                        {porTransp.map(([nome, os]) => <option key={nome} value={nome}>{nome} ({os.length})</option>)}
+                    </select>
+                )}
+                <button onClick={carregar} title="Atualizar"><RotateCw size={14} /></button>
+            </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
             {ordens === null ? <p>Carregando ordens faturadas...</p> : porTransp.length === 0 ? (
                 <div className="card">
                     <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada fora de envio nos últimos 30 dias.</p>
-                    <button style={{ marginTop: 10 }} onClick={carregar}><RotateCw size={14} /> Atualizar</button>
                 </div>
             ) : (
                 <>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                        {porTransp.map(([nome, os]) => (
-                            <button key={nome} className={nome === transp ? 'primary' : ''} onClick={() => trocarTransp(nome)}>
-                                {nome} <span className="badge neutro" style={{ marginLeft: 6 }}>{os.length}</span>
-                            </button>
-                        ))}
-                        <button onClick={carregar} title="Atualizar"><RotateCw size={14} /></button>
-                    </div>
                     <div className="card" style={{ padding: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
                             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
@@ -153,7 +153,7 @@ function MontarEnvio({ abrir }) {
 }
 
 // ------------------------------------------------------------
-function ListaEnvios({ abrir }) {
+function ListaEnvios({ abrir, abas }) {
     const [envios, setEnvios] = useState(null);
     const [status, setStatus] = useState('recentes');
     const [erro, setErro] = useState(null);
@@ -163,6 +163,7 @@ function ListaEnvios({ abrir }) {
     }, [status]);
     return (
         <div>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>{abas}</div>
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                 {[['recentes', 'Recentes'], ['aberto', 'Abertos'], ['saiu', 'Saíram'], ['cancelado', 'Cancelados'], ['todos', 'Todos']].map(([v, t]) => (
                     <button key={v} className={status === v ? 'primary' : ''} onClick={() => setStatus(v)}>{t}</button>
