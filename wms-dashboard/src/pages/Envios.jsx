@@ -58,10 +58,15 @@ function MontarEnvio({ abrir, abas }) {
             .catch((e) => { setErro(e.message); setOrdens((o) => o || []); })
             .finally(() => setAtualizando(false));
     }
-    useEffect(() => {
-        carregar();
-        api.get('/envios/transportadoras').then(setTransportadoras).catch(() => {});
-    }, []);
+    useEffect(() => { carregar(); }, []);
+
+    // Lista de transportadoras: carrega ao abrir a transferência (tenta de novo a cada abertura) e
+    // junta com as da tela + Tekweld, para nunca ficar vazia (01/12/2026: aparecia vazia)
+    function abrirTransferencia(ids) {
+        setTransferir({ ids, destino: '' });
+        api.get('/envios/transportadoras').then(setTransportadoras)
+            .catch((e) => setErro(`Não consegui carregar todas as transportadoras (${e.message}). Mostrando as da tela.`));
+    }
 
     // Transferir nota(s) para outra transportadora: entram na lista da transportadora escolhida, já marcadas
     async function confirmarTransferencia() {
@@ -86,6 +91,14 @@ function MontarEnvio({ abrir, abas }) {
         return [...m.entries()].sort((a, b) => b[1].length - a[1].length);
     }, [ordens]);
     useEffect(() => { if (!transp && porTransp.length) setTransp(porTransp[0][0]); }, [porTransp]); // eslint-disable-line react-hooks/exhaustive-deps
+    const opcoesTransferencia = useMemo(() => {
+        const m = new Map();
+        ['Tekweld', ...transportadoras, ...porTransp.map(([n]) => n)].forEach((n) => {
+            const k = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+            if (k && k !== 'sem transportadora' && !m.has(k)) m.set(k, n);
+        });
+        return [...m.values()].filter((n) => n !== transp).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    }, [transportadoras, porTransp, transp]);
 
     const lista = useMemo(() => {
         const t = busca.trim().toLowerCase();
@@ -134,7 +147,7 @@ function MontarEnvio({ abrir, abas }) {
                     <b style={{ fontSize: 13 }}>Transferir {transferir.ids.length} nota(s) para:</b>
                     <select value={transferir.destino} onChange={(e) => setTransferir((t) => ({ ...t, destino: e.target.value }))} style={{ minWidth: 280 }} autoFocus>
                         <option value="">Escolha a transportadora</option>
-                        {transportadoras.filter((t) => t !== transp).map((t) => <option key={t} value={t}>{t}</option>)}
+                        {opcoesTransferencia.map((t) => <option key={t} value={t}>{t}</option>)}
                     </select>
                     <button className="primary" disabled={!transferir.destino} onClick={confirmarTransferencia}>Transferir</button>
                     <button onClick={() => setTransferir(null)}>Cancelar</button>
@@ -158,7 +171,7 @@ function MontarEnvio({ abrir, abas }) {
                             </label>
                             <input placeholder="Buscar nota, ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
                             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} nota(s) · {volumesMarcados} volume(s)</span>
-                            <button disabled={!marcadas.size} onClick={() => setTransferir({ ids: [...marcadas], destino: '' })} title="Passar as notas marcadas para outra transportadora">
+                            <button disabled={!marcadas.size} onClick={() => abrirTransferencia([...marcadas])} title="Passar as notas marcadas para outra transportadora">
                                 <Shuffle size={14} /> Transferir ({marcadas.size})
                             </button>
                             <button className="primary" disabled={!marcadas.size || criando} onClick={criar}>
@@ -188,7 +201,7 @@ function MontarEnvio({ abrir, abas }) {
                                         <td style={{ padding: 8, textAlign: 'right', whiteSpace: 'nowrap' }}>
                                             {o.transportadora_manual && <span className="badge accent" title={`Na nota: ${o.transportadora_nota || 'sem transportadora'}`} style={{ marginRight: 6 }}>transferida</span>}
                                             <button title="Transferir para outra transportadora" style={{ padding: '4px 8px' }}
-                                                onClick={(e) => { e.stopPropagation(); setTransferir({ ids: [o.nf_id], destino: '' }); }}><Shuffle size={13} /></button>
+                                                onClick={(e) => { e.stopPropagation(); abrirTransferencia([o.nf_id]); }}><Shuffle size={13} /></button>
                                         </td>
                                     </tr>
                                 ))}
