@@ -103,7 +103,7 @@ function MontarEnvio({ abrir, abas }) {
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
             {ordens === null ? <p>Carregando ordens faturadas...</p> : porTransp.length === 0 ? (
                 <div className="card">
-                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada fora de envio nos últimos 30 dias.</p>
+                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>Nenhuma ordem faturada (a partir de 01/12/2026) fora de envio.</p>
                 </div>
             ) : (
                 <>

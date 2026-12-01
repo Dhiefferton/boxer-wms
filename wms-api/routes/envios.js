@@ -9,7 +9,7 @@
 // (pelo romaneio) para pegar número da NF, cidade/UF, pesos e valor.
 //
 // Rotas (prefixo /envios):
-//   GET    /disponiveis?dias=30        ordens faturadas que ainda não estão em envio
+//   GET    /disponiveis                ordens faturadas desde FATURADOS_DESDE que ainda não estão em envio
 //   GET    /                            envios recentes (?status=aberto|saiu|cancelado|todos)
 //   POST   /                            { transportadora, pedidoIds[] } cria o envio
 //   GET    /:id                         envio + ordens (dados da nota gravados)
@@ -32,6 +32,12 @@ const router = express.Router();
 
 // Etapas em que a ordem já tem romaneio/nota (pode entrar num envio)
 const ETAPAS_FATURADAS = ['romaneio_finalizado', 'nota_liberada', 'embarque_liberado', 'concluido_no_erp', 'processado_externamente'];
+const SQL_ETAPAS = `(${ETAPAS_FATURADAS.map((e) => `'${e}'`).join(', ')})`;
+// 01/12/2026 (pedido do Dhiefferton: "deixe somente os faturados a partir de hoje"): "Montar envio" só mostra
+// ordens que chegaram na etapa faturada a partir desta data. pedidos.faturado_em é gravado por um gatilho no
+// banco quando a etapa muda para uma das ETAPAS_FATURADAS; para quem já estava liberado antes do gatilho
+// existir, vale a data da liberação do embarque. Variável ENVIOS_FATURADOS_DESDE (AAAA-MM-DD) muda a data.
+const FATURADOS_DESDE = /^\d{4}-\d{2}-\d{2}$/.test(process.env.ENVIOS_FATURADOS_DESDE || '') ? process.env.ENVIOS_FATURADOS_DESDE : '2026-12-01';
 
 let estruturaPromessa = null;
 function garantirEstrutura() {
@@ -73,6 +79,21 @@ function garantirEstrutura() {
             CREATE INDEX IF NOT EXISTS idx_envio_pedidos_envio ON envio_pedidos(envio_id);
             ALTER TABLE envios ENABLE ROW LEVEL SECURITY;
             ALTER TABLE envio_pedidos ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS faturado_em TIMESTAMPTZ;
+            CREATE OR REPLACE FUNCTION wms_marca_faturado_em() RETURNS trigger LANGUAGE plpgsql AS $f$
+            BEGIN
+                IF NEW.faturado_em IS NULL AND NEW.etapa_separacao IN ${SQL_ETAPAS}
+                   AND (TG_OP = 'INSERT' OR OLD.etapa_separacao IS DISTINCT FROM NEW.etapa_separacao) THEN
+                    NEW.faturado_em := NOW();
+                END IF;
+                RETURN NEW;
+            END $f$;
+            DO $d$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_pedidos_faturado_em') THEN
+                    CREATE TRIGGER trg_pedidos_faturado_em BEFORE INSERT OR UPDATE OF etapa_separacao ON pedidos
+                        FOR EACH ROW EXECUTE FUNCTION wms_marca_faturado_em();
+                END IF;
+            END $d$;
         `).catch((e) => { estruturaPromessa = null; throw e; });
     }
     return estruturaPromessa;
@@ -218,7 +239,6 @@ router.use(async (req, res, next) => {
 
 router.get('/disponiveis', async (req, res) => {
     try {
-        const dias = Math.min(Math.max(parseInt(req.query.dias, 10) || 30, 1), 120);
         const { rows } = await pool.query(
             `SELECT p.id, p.numero_erp, p.cliente_nome, COALESCE(NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
                     p.etapa_separacao, p.outgoing_list_id, p.criado_em,
@@ -226,10 +246,11 @@ router.get('/disponiveis', async (req, res) => {
                FROM pedidos p
               WHERE p.etapa_separacao = ANY($1::text[])
                 AND p.outgoing_list_id IS NOT NULL
-                AND p.criado_em > NOW() - ($2 || ' days')::interval
+                AND COALESCE(p.faturado_em, (SELECT MAX(l.liberado_em) FROM liberacoes_embarque l WHERE l.pedido_id = p.id))
+                    >= ($2::date::timestamp AT TIME ZONE 'America/Sao_Paulo')
                 AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.pedido_id = p.id)
               ORDER BY transportadora_nome, p.criado_em`,
-            [ETAPAS_FATURADAS, String(dias)]
+            [ETAPAS_FATURADAS, FATURADOS_DESDE]
         );
         res.json(rows);
     } catch (erro) {
