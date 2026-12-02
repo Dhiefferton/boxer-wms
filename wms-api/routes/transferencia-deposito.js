@@ -250,74 +250,93 @@ async function validarTrocaDeDeposito(unidadeLocal, destino, req) {
     };
 }
 
-// Move uma unidade da reserva antiga pra do novo depósito no Zen. A unidade do
-// WMS NÃO tem linha própria no Zen (o /bipar normal aloca "qualquer linha livre
-// do produto na MAQ" - ver abaixo), então aqui também é por produto: pega uma
-// linha do mesmo SKU que esteja na reserva antiga, desfaz a alocação (1 un.) e
-// aloca uma linha livre da MAQ na reserva nova. Reserva antiga == nova (ex.: o
-// Almoxarifado usava a 22919, a mesma do Mercado Livre até 08/10/2026): no Zen a
-// unidade já está onde deve, não mexe em nada. Lança Error com
-// .statusHttp/.mensagemUsuario quando não deu pra fazer (nada mudou no WMS).
-async function trocarReservaNoZen(skuProduto, reservaAntiga, reservaNova) {
+// TROCA DE DEPÓSITO NO ZEN (02/12/2026, corrigido a pedido do Dhiefferton: o serial #114054 foi do
+// Almoxarifado pro Mercado Livre e "não está acontecendo no Zen, só no mercado livre"). Antes, com
+// reserva antiga == nova (o Almoxarifado usava a 22919, a mesma do Mercado Livre, até 08/10/2026) o
+// Zen não era tocado, e mesmo com reservas diferentes a linha só trocava de reserva - nunca ia pro
+// endereço do depósito novo (moverEnderecoNoZen não rodava na troca). Agora a troca faz o mesmo
+// processo da bipagem normal, partindo da linha real do depósito de origem:
+//   1. acha a linha do SKU (por produto, como todo o sistema):
+//      a) alocada na reserva por onde a unidade saiu (e fora do endereço do depósito novo), ou
+//      b) livre no endereço do depósito de origem (endereco_zen_<origem>, ex.: Almoxarifado);
+//   2. deixa essa linha alocada na reserva do depósito novo (se já está nela, não mexe; se está em
+//      outra, reverte lá e aloca a linha livre que sobrou no mesmo endereço; se está livre, aloca);
+//   3. (depois de gravar no WMS) moverEnderecoNoZen: endereço do depósito novo + reverter alocação.
+// Passos 1-2 rodam ANTES do WMS: se falharem, nada muda e o colaborador vê o motivo. O passo 3 nunca
+// derruba a bipagem (avisoZen + "Tentar mover no Zen de novo"). Lança Error com
+// .statusHttp/.mensagemUsuario. Devolve { stockId }.
+async function trocarDepositoNoZen({ sku, origem, destinoChave, reservaNova }) {
     const falha = (statusHttp, mensagemUsuario) => Object.assign(new Error(mensagemUsuario), { statusHttp, mensagemUsuario });
-    if (Number(reservaAntiga) === Number(reservaNova)) return { mexeuNoZen: false };
-
-    const consulta = async (q) => (await zenErpGet('/material/stock', { q, max: 1 })).data?.[0] || null;
-
-    const linhaAntiga = await consulta(`reservation.id==${reservaAntiga};productPacking.product.code=='${skuProduto}'`);
-    if (!linhaAntiga) {
-        throw falha(409, `Não achei no ZenERP nenhuma unidade do produto ${skuProduto} na reserva ${reservaAntiga} - confira se ela ainda está alocada lá antes de transferir`);
-    }
-
-    // 1. desfaz a alocação (1 unidade) na reserva antiga
-    await chamarComVerificacao(
-        () => zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaAntiga}?stockId=${linhaAntiga.id}&quantity=1`, {}),
-        () => zenErpGet('/material/stock', { q: `id==${linhaAntiga.id}`, max: 1 }).then((r) => (r.data?.[0]?.reservation?.id ?? 0)),
-        0
-    ).catch((erro) => {
-        throw falha(502, `Não consegui desfazer a alocação do produto ${skuProduto} na reserva ${reservaAntiga} do Zen (nada foi alterado no WMS): ${erro?.response?.data?.message || erro.message}`);
-    });
-
-    // 2. pega uma linha livre da MAQ (a que acabou de ser liberada ou outra) e
-    //    aloca na reserva do novo depósito
-    const devolverParaAntiga = async (stockId) => {
-        try {
-            await chamarComVerificacao(
-                () => zenErpPost(`/material/reservationOpAllocateStock/${reservaAntiga}?stockId=${stockId}&quantity=1`, {}),
-                () => zenErpGet('/material/stock', { q: `id==${stockId}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
-                Number(reservaAntiga)
-            );
-            return true;
-        } catch (_) {
-            return false;
-        }
+    const consultar = async (q, max = 200) => {
+        const r = await zenErpGet('/material/stock', { q, max });
+        return Array.isArray(r.data) ? r.data : r.data?.data || [];
     };
-    const livre = await consulta(`reservation.id==0;address.code=='MAQ';type==REGULAR;productPacking.product.code=='${skuProduto}'`);
-    if (!livre) {
-        const voltou = await devolverParaAntiga(linhaAntiga.id);
-        throw falha(
-            409,
-            voltou
-                ? `Sem linha livre na MAQ pro produto ${skuProduto}; a unidade foi devolvida pra reserva ${reservaAntiga}. Nada mudou.`
-                : `Desfiz a alocação na reserva ${reservaAntiga} mas não achei linha livre na MAQ pro produto ${skuProduto} - avise um admin pra conferir no Zen.`
-        );
+    const reservaAntiga = Number(origem.reservaZenId);
+    const enderecoDestino = Number(await configuracoes.valor(pool, `endereco_zen_${destinoChave}`).catch(() => 0)) || 0;
+    const origemChave = Object.keys(DESTINOS).find((k) => DESTINOS[k].destinoTipo === origem.destinoTipo) || null;
+    const enderecoOrigem = origemChave
+        ? Number(await configuracoes.valor(pool, `endereco_zen_${origemChave}`).catch(() => 0)) || 0
+        : 0;
+    const alocarEm = (reserva, stockId) => chamarComVerificacao(
+        () => zenErpPost(`/material/reservationOpAllocateStock/${reserva}?stockId=${stockId}&quantity=1`, {}),
+        () => zenErpGet('/material/stock', { q: `id==${stockId}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
+        Number(reserva)
+    );
+
+    // 1a. na reserva por onde saiu, fora do endereço do depósito novo (linha já no endereço novo é de
+    //     outra transferência pra lá esperando a reversão - não é a nossa)
+    let linha = (await consultar(`reservation.id==${reservaAntiga};productPacking.product.code=='${sku}'`))
+        .filter((l) => Number(l.reservation?.id) === reservaAntiga && (!enderecoDestino || Number(l.address?.id) !== enderecoDestino))
+        .sort((a, b) => (Number(a.address?.id) === enderecoOrigem ? 0 : 1) - (Number(b.address?.id) === enderecoOrigem ? 0 : 1) || Number(b.id) - Number(a.id))[0] || null;
+
+    // 1b. livre no endereço do depósito de origem
+    let livre = false;
+    if (!linha && enderecoOrigem) {
+        linha = (await consultar(`reservation.id==0;address.id==${enderecoOrigem};type==REGULAR;productPacking.product.code=='${sku}'`, 1))[0] || null;
+        livre = !!linha;
     }
+    if (!linha) {
+        throw falha(409, `Não achei no ZenERP o produto ${sku} do depósito ${origem.label} (nem alocado na reserva ${reservaAntiga}${enderecoOrigem ? `, nem livre no endereço do ${origem.label}` : ''}) - confira no Zen onde está essa unidade. Nada foi alterado.`);
+    }
+
+    // 2. deixa a linha alocada na reserva do depósito novo
+    if (livre) {
+        try {
+            await alocarEm(reservaNova, linha.id);
+        } catch (erro) {
+            throw falha(502, `Não consegui alocar o produto ${sku} (endereço do ${origem.label}) na reserva ${reservaNova} do Zen. Nada foi alterado: ${erro?.response?.data?.message || erro.message}`);
+        }
+        return { stockId: linha.id };
+    }
+    if (reservaAntiga === Number(reservaNova)) return { stockId: linha.id };
+
+    const enderecoLinha = Number(linha.address?.id) || 0;
     try {
         await chamarComVerificacao(
-            () => zenErpPost(`/material/reservationOpAllocateStock/${reservaNova}?stockId=${livre.id}&quantity=1`, {}),
-            () => zenErpGet('/material/stock', { q: `id==${livre.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
-            Number(reservaNova)
+            () => zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaAntiga}?stockId=${linha.id}&quantity=1`, {}),
+            () => zenErpGet('/material/stock', { q: `id==${linha.id}`, max: 1 }).then((r) => (r.data?.[0]?.reservation?.id ?? 0)),
+            0
         );
     } catch (erro) {
-        const voltou = await devolverParaAntiga(livre.id);
+        throw falha(502, `Não consegui desfazer a alocação do produto ${sku} na reserva ${reservaAntiga} do Zen (nada foi alterado): ${erro?.response?.data?.message || erro.message}`);
+    }
+    // ao reverter, o Zen pode juntar a unidade numa linha livre do mesmo endereço (id diferente)
+    const soltas = await consultar(`reservation.id==0;address.id==${enderecoLinha};type==REGULAR;productPacking.product.code=='${sku}'`, 50);
+    const alvo = soltas.find((l) => Number(l.id) === Number(linha.id)) || soltas[0] || null;
+    try {
+        if (!alvo) throw new Error('linha livre não encontrada depois de reverter');
+        await alocarEm(reservaNova, alvo.id);
+        return { stockId: alvo.id };
+    } catch (erro) {
+        let voltou = false;
+        if (alvo) voltou = await alocarEm(reservaAntiga, alvo.id).then(() => true, () => false);
         throw falha(
             502,
             voltou
-                ? `Não consegui alocar o produto ${skuProduto} na reserva ${reservaNova}; ele foi devolvido pra reserva ${reservaAntiga}. Nada mudou.`
-                : `Desfiz a alocação na reserva ${reservaAntiga}, mas NÃO consegui alocar na ${reservaNova} nem devolver - avise um admin pra alocar manualmente no Zen o produto ${skuProduto}.`
+                ? `Não consegui alocar o produto ${sku} na reserva ${reservaNova}; ele foi devolvido pra reserva ${reservaAntiga}. Nada mudou.`
+                : `Desfiz a alocação na reserva ${reservaAntiga}, mas NÃO consegui alocar na ${reservaNova} nem devolver - avise um admin pra alocar manualmente no Zen o produto ${sku}.`
         );
     }
-    return { mexeuNoZen: true };
 }
 
 // REVERTER A ALOCAÇÃO NO ZEN (14/10/2026, a pedido do Dhiefferton: "faltou a parte
@@ -450,9 +469,7 @@ async function reverterAlocacaoNoZen({ reservaId, enderecoId, stockId, sku, req 
 // esteja na reserva esperada do depósito. Idempotente: se o endereço já é o
 // certo, não faz nada. Kill switch: TRANSFERENCIA_ALTERAR_ENDERECO_ZEN_DESLIGADO=1
 // na Vercel, ou a função 'transferencia_alterar_endereco_zen' no painel.
-// NÃO usado na troca de depósito (serial já 'removido' pra outro depósito): lá o
-// fluxo desfaz uma alocação antiga e escolhe outra linha da MAQ, e para onde a
-// linha liberada do depósito antigo deve voltar ainda não foi decidido.
+// Também usado na troca de depósito desde 02/12/2026 (ver trocarDepositoNoZen).
 // Devolve { status: 'movido' | 'ja_estava' | 'desligado' | 'sem_endereco' | 'erro', mensagem? }.
 async function moverEnderecoNoZen({ stockId, sku, destinoChave, reservaEsperada, req, semReverter = false }) {
     // semReverter (transferência por pallet em lote, 19/10/2026): move a linha e deixa a reversão pra quem chamou,
@@ -950,8 +967,9 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
             if (validacao.erro) return res.status(validacao.erro.status).json({ erro: validacao.erro.mensagem });
 
             const reservaNova = await reservaDoDestino(destinoChave, destino);
+            let troca;
             try {
-                await trocarReservaNoZen(unidadeLocal.produto_sku, validacao.origem.reservaZenId, reservaNova);
+                troca = await trocarDepositoNoZen({ sku: unidadeLocal.produto_sku, origem: validacao.origem, destinoChave, reservaNova });
             } catch (erro) {
                 console.error('[transferencia-deposito] troca de depósito falhou:', erro?.response?.data || erro.message);
                 return res.status(erro.statusHttp || 502).json({ erro: erro.mensagemUsuario || 'Falha ao trocar a reserva no ZenERP' });
@@ -968,12 +986,22 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
                 unidadeSerializadaId: unidadeLocal.id,
                 numeroSerieSnapshot: unidadeLocal.numero_serie,
             });
+            const zenTroca = await moverEnderecoNoZen({
+                stockId: troca.stockId,
+                sku: unidadeLocal.produto_sku,
+                destinoChave,
+                reservaEsperada: reservaNova,
+                req,
+            });
             return res.json({
                 status: 'transferido',
                 produto: unidadeLocal.produto_sku,
                 numeroSerie: unidadeLocal.numero_serie,
                 destino: destino.label,
                 deDeposito: validacao.origem.label,
+                enderecoZen: zenTroca.status,
+                alocacaoZen: zenTroca.reversao?.status,
+                ...avisoDoZen(zenTroca),
             });
         }
 
@@ -1545,6 +1573,56 @@ router.post('/pallet/transferir', exigirCargo('recebimento_reposicao'), async (r
     }
 });
 
+// TROCAS ANTIGAS (antes de 02/12/2026) que não mexeram no Zen - ex.: #114054/#114055/#114015/#114016,
+// Almoxarifado (22919) -> Mercado Livre (22919). Na nova tentativa (POST /mover-endereco-zen), se a
+// unidade não tem linha na reserva do depósito novo e a ÚLTIMA movimentação é uma troca feita antes
+// da correção, refaz a troca pelo caminho novo (trocarDepositoNoZen + moverEnderecoNoZen). Cada troca
+// só é reprocessada UMA vez (tabela transferencia_trocas_reprocessadas), pra nunca mover outra
+// unidade do mesmo SKU numa segunda tentativa. Devolve o resultado do mover, ou null se não se aplica.
+const TROCA_CORRIGIDA_EM = '2026-12-03';
+async function reprocessarTrocaLegada({ numeroSerie, sku, destino, destinoChave, reservaEsperada, req }) {
+    const { rows } = await pool.query(
+        `SELECT m.id, m.tipo, m.destino_tipo, m.reserva_zen_id, m.criado_em
+         FROM movimentacoes m JOIN unidades_serializadas us ON us.id = m.unidade_serializada_id
+         WHERE us.numero_serie = $1 AND us.status = 'removido'
+         ORDER BY m.criado_em DESC LIMIT 2`,
+        [numeroSerie]
+    );
+    const [ultima, anterior] = rows;
+    const tipos = Object.values(DESTINOS).map((d) => d.destinoTipo);
+    if (!ultima || !anterior) return null;
+    if (ultima.tipo !== 'transferencia_deposito' || ultima.destino_tipo !== destino.destinoTipo) return null;
+    if (anterior.tipo !== 'transferencia_deposito' || !tipos.includes(anterior.destino_tipo) || anterior.destino_tipo === ultima.destino_tipo) return null;
+    if (!anterior.reserva_zen_id || new Date(ultima.criado_em) >= new Date(TROCA_CORRIGIDA_EM)) return null;
+
+    await pool.query(
+        `CREATE TABLE IF NOT EXISTS transferencia_trocas_reprocessadas (
+            movimentacao_id uuid PRIMARY KEY, numero_serie text, resultado text, criado_em timestamptz DEFAULT now())`
+    );
+    const marca = await pool.query(
+        `INSERT INTO transferencia_trocas_reprocessadas (movimentacao_id, numero_serie) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING movimentacao_id`,
+        [ultima.id, numeroSerie]
+    );
+    if (marca.rowCount === 0) return null; // já reprocessada
+
+    const origem = {
+        destinoTipo: anterior.destino_tipo,
+        label: rotuloDestinoPorTipo(anterior.destino_tipo),
+        reservaZenId: Number(anterior.reserva_zen_id),
+    };
+    try {
+        const troca = await trocarDepositoNoZen({ sku, origem, destinoChave, reservaNova: reservaEsperada });
+        const r = await moverEnderecoNoZen({ stockId: troca.stockId, sku, destinoChave, reservaEsperada, req });
+        await pool.query(`UPDATE transferencia_trocas_reprocessadas SET resultado = $2 WHERE movimentacao_id = $1`, [ultima.id, r.status]);
+        console.log(`[transferencia-deposito] troca antiga reprocessada no Zen: ${numeroSerie} ${origem.label} -> ${destino.label} (${r.status})`);
+        return r;
+    } catch (erro) {
+        // nada mudou no Zen (trocarDepositoNoZen só lança antes de mexer ou depois de desfazer): libera nova tentativa
+        await pool.query(`DELETE FROM transferencia_trocas_reprocessadas WHERE movimentacao_id = $1`, [ultima.id]).catch(() => {});
+        return { status: 'erro', mensagem: erro.mensagemUsuario || erro.message };
+    }
+}
+
 // POST /transferencia-deposito/mover-endereco-zen
 // Body: { serial, destino }
 // Nova tentativa (e reprocesso) SÓ do passo "mover o endereço no ZenERP" - não
@@ -1577,7 +1655,11 @@ router.post('/mover-endereco-zen', exigirCargo('recebimento_reposicao'), async (
         if (!sku) return res.status(404).json({ erro: `Serial ${numeroSerie} não encontrado` });
 
         const reservaEsperada = await reservaDoDestino(destinoChave, destino);
-        const resultado = await moverEnderecoNoZen({ sku, destinoChave, reservaEsperada, req });
+        let resultado = await moverEnderecoNoZen({ sku, destinoChave, reservaEsperada, req });
+        if (resultado.status === 'erro') {
+            const legado = await reprocessarTrocaLegada({ numeroSerie, sku, destino, destinoChave, reservaEsperada, req });
+            if (legado) resultado = legado;
+        }
         if (resultado.status === 'desligado') {
             return res.status(409).json({ erro: 'Mover o endereço no ZenERP está desligado (função ou variável de emergência).' });
         }
