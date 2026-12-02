@@ -115,6 +115,8 @@ function garantirEstrutura() {
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS tipo_frete TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS perfil_fiscal TEXT;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS oculta_em TIMESTAMPTZ;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS oculta_por TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual_por TEXT;
             CREATE INDEX IF NOT EXISTS idx_notas_saida_envio_data ON notas_saida_envio(data);
             CREATE TABLE IF NOT EXISTS envios_sync (id INTEGER PRIMARY KEY, ultimo_dia DATE, atualizado_em TIMESTAMPTZ);
@@ -324,7 +326,7 @@ const SQL_NOTAS = `
 async function notasDisponiveis(ids = null) {
     const { rows } = await pool.query(
         `${SQL_NOTAS}
-          WHERE n.numero IS NOT NULL AND n.data >= $1::date
+          WHERE n.numero IS NOT NULL AND n.data >= $1::date AND n.oculta_em IS NULL
             AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = n.nf_id)
             AND ($2::bigint[] IS NULL OR n.nf_id = ANY($2::bigint[]))
           ORDER BY n.data, n.numero`,
@@ -469,6 +471,34 @@ router.post('/notas/:nfId(\\d+)/transportadora', async (req, res) => {
     } catch (erro) {
         console.error('[envios] transferir:', erro);
         res.status(500).json({ erro: 'Falha ao transferir a nota.' });
+    }
+});
+
+// Ocultar notas da lista "Montar envio" (02/12/2026) / mostrar de novo. { nfIds: [...], ocultar: true|false }
+router.post('/notas/ocultar', async (req, res) => {
+    try {
+        const ids = listaNumeros(req.body?.nfIds);
+        if (!ids.length) return res.status(400).json({ erro: 'Informe as notas.' });
+        const ocultar = req.body?.ocultar !== false;
+        const { rowCount } = await pool.query(
+            `UPDATE notas_saida_envio SET oculta_em = CASE WHEN $2 THEN NOW() END, oculta_por = CASE WHEN $2 THEN $3 END
+              WHERE nf_id = ANY($1::bigint[])`, [ids, ocultar, quem(req)]);
+        res.json({ alteradas: rowCount, ocultar });
+    } catch (erro) {
+        console.error('[envios] ocultar:', erro);
+        res.status(500).json({ erro: 'Falha ao ocultar as notas.' });
+    }
+});
+
+// Notas ocultas (para mostrar de novo)
+router.get('/notas/ocultas', async (req, res) => {
+    try {
+        const { rows } = await pool.query(
+            `SELECT nf_id, numero AS nf_numero, cliente AS cliente_nome, data, oculta_em, oculta_por FROM notas_saida_envio
+              WHERE oculta_em IS NOT NULL AND data >= $1::date ORDER BY oculta_em DESC LIMIT 300`, [FATURADOS_DESDE]);
+        res.json(rows);
+    } catch (erro) {
+        res.status(500).json({ erro: 'Falha ao listar as notas ocultas.' });
     }
 });
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch, Shuffle, Pencil } from 'lucide-react';
+import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch, Shuffle, Pencil, Eye, EyeOff } from 'lucide-react';
 import { api } from '../api.js';
 import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
 import { imprimirMinuta, imprimirEtiquetas, totaisEnvio, numeroEnvio } from '../lib/impressaoEnvio.js';
@@ -66,6 +66,29 @@ function MontarEnvio({ abrir, abas }) {
         setTransferir({ ids, destino: '' });
         api.get('/envios/transportadoras').then(setTransportadoras)
             .catch((e) => setErro(`Não consegui carregar todas as transportadoras (${e.message}). Mostrando as da tela.`));
+    }
+
+    // Ocultar nota(s) da lista (02/12/2026) e mostrar de novo as ocultas
+    const [ocultas, setOcultas] = useState(null);
+    async function ocultarNotas(ids) {
+        if (!ids.length || !window.confirm(`Tirar ${ids.length} nota(s) da lista "Montar envio"? Dá para mostrar de novo em "Notas ocultas".`)) return;
+        setErro(null);
+        try {
+            await api.post('/envios/notas/ocultar', { nfIds: ids, ocultar: true });
+            setMarcadas(new Set());
+            await carregar();
+        } catch (e) { setErro(e.message); }
+    }
+    async function verOcultas() {
+        if (ocultas) { setOcultas(null); return; }
+        try { setOcultas(await api.get('/envios/notas/ocultas')); } catch (e) { setErro(e.message); }
+    }
+    async function mostrarDeNovo(id) {
+        try {
+            await api.post('/envios/notas/ocultar', { nfIds: [id], ocultar: false });
+            setOcultas((l) => (l || []).filter((n) => n.nf_id !== id));
+            await carregar();
+        } catch (e) { setErro(e.message); }
     }
 
     // Transferir nota(s) para outra transportadora: entram na lista da transportadora escolhida, já marcadas
@@ -139,9 +162,22 @@ function MontarEnvio({ abrir, abas }) {
                     </select>
                 )}
                 <button onClick={() => carregar(true)} title="Buscar notas novas no Zen" disabled={atualizando}><RotateCw size={14} /></button>
+                <button onClick={verOcultas} title="Notas tiradas da lista">{ocultas ? 'Fechar ocultas' : 'Notas ocultas'}</button>
                 {atualizando && ordens !== null && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Buscando notas novas no Zen...</span>}
             </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
+            {ocultas && (
+                <div className="card" style={{ marginBottom: 12 }}>
+                    <b style={{ fontSize: 13 }}>Notas ocultas ({ocultas.length})</b>
+                    {ocultas.length === 0 ? <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: '6px 0 0' }}>Nenhuma.</p> : ocultas.map((n) => (
+                        <div key={n.nf_id} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, padding: '4px 0', borderTop: '1px solid var(--border)' }}>
+                            <b>NF {n.nf_numero}</b><span style={{ flex: 1 }}>{n.cliente_nome || '—'}</span>
+                            <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{n.oculta_por || ''}</span>
+                            <button onClick={() => mostrarDeNovo(n.nf_id)} style={{ padding: '2px 8px' }}><Eye size={13} /> Mostrar de novo</button>
+                        </div>
+                    ))}
+                </div>
+            )}
             {transferir && (
                 <div className="card" style={{ marginBottom: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', border: '1px solid var(--accent-text)' }}>
                     <b style={{ fontSize: 13 }}>Transferir {transferir.ids.length} nota(s) para:</b>
@@ -171,6 +207,9 @@ function MontarEnvio({ abrir, abas }) {
                             </label>
                             <input placeholder="Buscar nota, ordem ou cliente" value={busca} onChange={(e) => setBusca(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
                             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marcadas.size} nota(s) · {volumesMarcados} volume(s)</span>
+                            <button disabled={!marcadas.size} onClick={() => ocultarNotas([...marcadas])} title="Tirar as notas marcadas da lista">
+                                <EyeOff size={14} /> Ocultar ({marcadas.size})
+                            </button>
                             <button disabled={!marcadas.size} onClick={() => abrirTransferencia([...marcadas])} title="Passar as notas marcadas para outra transportadora">
                                 <Shuffle size={14} /> Transferir ({marcadas.size})
                             </button>
@@ -200,6 +239,8 @@ function MontarEnvio({ abrir, abas }) {
                                         <td style={{ padding: 8, color: 'var(--text-muted)' }}>{o.data ? new Date(`${String(o.data).slice(0, 10)}T12:00:00`).toLocaleDateString('pt-BR') : '—'}</td>
                                         <td style={{ padding: 8, textAlign: 'right', whiteSpace: 'nowrap' }}>
                                             {o.transportadora_manual && <span className="badge accent" title={`Na nota: ${o.transportadora_nota || 'sem transportadora'}`} style={{ marginRight: 6 }}>transferida</span>}
+                                            <button title="Ocultar esta nota da lista" style={{ padding: '4px 8px', marginRight: 4 }}
+                                                onClick={(e) => { e.stopPropagation(); ocultarNotas([o.nf_id]); }}><EyeOff size={13} /></button>
                                             <button title="Transferir para outra transportadora" style={{ padding: '4px 8px' }}
                                                 onClick={(e) => { e.stopPropagation(); abrirTransferencia([o.nf_id]); }}><Shuffle size={13} /></button>
                                         </td>
