@@ -76,7 +76,8 @@ function EnvioConferencia({ id, voltar }) {
         try {
             const r = await api.post(`/envios/${id}/conferir`, { codigo });
             setEnvio(r.envio);
-            setLeitura({ ok: !r.jaConferido, texto: r.jaConferido ? `NF ${r.nf} volume ${r.volume}/${r.total} já tinha sido conferido.` : `NF ${r.nf} · volume ${r.volume}/${r.total} conferido ✓` });
+            const rot = r.codigo ? `${r.codigo} (NF ${r.nf} · ${r.volume}/${r.total})` : `NF ${r.nf} · volume ${r.volume}/${r.total}`;
+            setLeitura({ ok: !r.jaConferido, texto: r.jaConferido ? `${rot} já tinha sido conferido.` : `${rot} conferido ✓` });
         } catch (e) {
             setLeitura({ ok: false, texto: e.message });
         }
@@ -110,19 +111,7 @@ function EnvioConferencia({ id, voltar }) {
                     {leitura.texto}
                 </p>
             )}
-            {envio.pedidos.map((p) => {
-                const t = totalDe(p);
-                const c = (p.volumes_conferidos || []).length;
-                return (
-                    <div key={p.linha_id} className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <div style={{ minWidth: 0 }}>
-                            <p style={{ fontSize: 15, fontWeight: 700 }}>NF {p.nf_numero || '—'}{p.numero_erp ? <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--text-muted)' }}> · ordem {p.numero_erp}</span> : null}</p>
-                            <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{p.cliente_nome}</p>
-                        </div>
-                        <span className={`badge ${c >= t ? 'success' : c > 0 ? 'warning' : 'neutro'}`}>{c}/{t}{c >= t ? ' ✓' : ''}</span>
-                    </div>
-                );
-            })}
+            {envio.pedidos.map((p) => <NotaConferencia key={p.linha_id} envioId={envio.id} nota={p} aberto={envio.status === 'aberto'} aoMudar={carregar} />)}
             {envio.status === 'aberto' && (
                 <button className={completo ? 'primary' : ''}
                     onClick={() => (completo || window.confirm(`Faltam ${total - conferidos} volume(s) para conferir. Registrar a saída mesmo assim (saída parcial)?`)) && setSaindo(true)}>
@@ -229,6 +218,80 @@ function SaidaEnvio({ envio, voltar, concluido }) {
             {fotos.length < MAX_FOTOS && <button onClick={() => inputRef.current?.click()} disabled={!!etapa}>📷 {fotos.length ? 'Mais uma foto da carga' : 'Foto da carga (opcional)'}</button>}
             {erro && <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>{erro}</p>}
             <button className="primary" onClick={confirmar} disabled={!!etapa}>{etapa || 'Confirmar saída'}</button>
+        </div>
+    );
+}
+
+// Cada nota do envio: volumes (código único) com o que já foi conferido e fotos da conferência,
+// como na conferência antiga (02/12/2026).
+function NotaConferencia({ envioId, nota: p, aberto, aoMudar }) {
+    const [aberta, setAberta] = useState(false);
+    const [enviando, setEnviando] = useState(false);
+    const [erro, setErro] = useState(null);
+    const [fotoAmpliada, setFotoAmpliada] = useState(null);
+    const inputRef = useRef(null);
+    const vols = Array.isArray(p.volumes_lista) ? p.volumes_lista : [];
+    const t = vols.length || totalDe(p);
+    const c = vols.length ? vols.filter((v) => v.conferido).length : (p.volumes_conferidos || []).length;
+    const fotos = Array.isArray(p.fotos) ? p.fotos : [];
+
+    async function tirarFoto(e) {
+        const arq = e.target.files?.[0];
+        e.target.value = '';
+        if (!arq) return;
+        setEnviando(true);
+        setErro(null);
+        try {
+            const img = await comprimirArquivo(arq, 1000, 0.6);
+            await api.post(`/envios/${envioId}/pedidos/${p.linha_id}/foto`, { imagemBase64: img });
+            aoMudar();
+        } catch (er) {
+            setErro(`Não consegui salvar a foto: ${er.message}`);
+        } finally {
+            setEnviando(false);
+        }
+    }
+    async function verFoto(id) {
+        try { const r = await api.get(`/envios/anexos/${id}`); setFotoAmpliada(r.imagemBase64); } catch (er) { setErro(er.message); }
+    }
+
+    return (
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <button onClick={() => setAberta((a) => !a)} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, border: 'none', background: 'none', padding: 0, textAlign: 'left', minHeight: 0 }}>
+                <div style={{ minWidth: 0 }}>
+                    <p style={{ fontSize: 15, fontWeight: 700 }}>NF {p.nf_numero || '—'}{p.numero_erp ? <span style={{ fontWeight: 400, fontSize: 12, color: 'var(--text-muted)' }}> · ordem {p.numero_erp}</span> : null}</p>
+                    <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{p.cliente_nome}{fotos.length ? ` · ${fotos.length} foto(s)` : ''}</p>
+                </div>
+                <span className={`badge ${c >= t ? 'success' : c > 0 ? 'warning' : 'neutro'}`}>{c}/{t}{c >= t ? ' ✓' : ''} {aberta ? '▴' : '▾'}</span>
+            </button>
+            {aberta && (
+                <>
+                    {vols.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {vols.map((v) => (
+                                <span key={v.codigo} className={`badge ${v.conferido ? 'success' : 'neutro'}`} style={{ fontFamily: 'monospace' }}>
+                                    {v.codigo} · {v.numero}/{v.total}{v.conferido ? ' ✓' : ''}
+                                </span>
+                            ))}
+                        </div>
+                    ) : (
+                        <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t} volume(s) (etiqueta antiga, sem código de volume)</p>
+                    )}
+                    <input ref={inputRef} type="file" accept="image/*" capture="environment" onChange={tirarFoto} style={{ display: 'none' }} />
+                    {fotos.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {fotos.map((id, i) => <button key={id} onClick={() => verFoto(id)} style={{ fontSize: 12, padding: '4px 8px', minHeight: 0 }}>📷 Foto {i + 1}</button>)}
+                        </div>
+                    )}
+                    {aberto && <button onClick={() => inputRef.current?.click()} disabled={enviando}>{enviando ? 'Salvando foto...' : fotos.length ? '📷 Tirar mais uma foto' : '📷 Tirar foto da conferência'}</button>}
+                    {erro && <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>{erro}</p>}
+                </>
+            )}
+            {fotoAmpliada && (
+                <div onClick={() => setFotoAmpliada(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.85)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
+                    <img src={fotoAmpliada} alt="Foto da conferência" style={{ maxWidth: '100%', maxHeight: '100%' }} />
+                </div>
+            )}
         </div>
     );
 }

@@ -35,6 +35,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const volumesWms = require('../lib/volumes-wms');
 
 const router = express.Router();
 
@@ -128,6 +129,7 @@ function garantirEstrutura() {
                 colaborador TEXT,
                 criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            ALTER TABLE envio_anexos ADD COLUMN IF NOT EXISTS envio_pedido_id INTEGER;
             ALTER TABLE envios ENABLE ROW LEVEL SECURITY;
             ALTER TABLE envio_pedidos ENABLE ROW LEVEL SECURITY;
             ALTER TABLE notas_saida_envio ENABLE ROW LEVEL SECURITY;
@@ -287,7 +289,7 @@ const SQL_NOTAS = `
            COALESCE(NULLIF(TRIM(n.transportadora_manual), ''), NULLIF(TRIM(n.transportadora), ''), NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
            n.transportadora AS transportadora_nota, n.transportadora_manual,
            COALESCE(n.cliente, p.cliente_nome) AS cliente_nome, n.cidade, n.uf,
-           COALESCE(n.volumes, p.volume_quantidade, NULLIF((SELECT COUNT(*) FROM volumes_conferidos v WHERE v.pedido_id = p.id)::int, 0)) AS volumes,
+           COALESCE(NULLIF((SELECT COUNT(*) FROM volumes_wms w WHERE w.pedido_id = p.id)::int, 0), n.volumes, p.volume_quantidade, NULLIF((SELECT COUNT(*) FROM volumes_conferidos v WHERE v.pedido_id = p.id)::int, 0)) AS volumes,
            n.peso_liquido, n.peso_bruto, n.valor, n.redespacho, p.id AS pedido_id, p.numero_erp
       FROM notas_saida_envio n
       LEFT JOIN LATERAL (SELECT * FROM pedidos p WHERE n.outgoing_list_id IS NOT NULL AND p.outgoing_list_id = n.outgoing_list_id
@@ -320,6 +322,7 @@ async function inserirNotas(envioId, notaIds) {
         ).catch((e) => { if (e.code === '23505') return { rows: [] }; throw e; });
         if (rows[0]) inseridas.push(rows[0].id);
     }
+    await volumesWms.vincularVolumesNasLinhas(inseridas);
     return inseridas;
 }
 
@@ -328,7 +331,12 @@ async function detalhar(id) {
     if (!envio) return null;
     const { rows: pedidos } = await pool.query(
         `SELECT ep.*, ep.id AS linha_id,
-                COALESCE((SELECT array_agg(v.volume ORDER BY v.volume) FROM envio_volumes_conferidos v WHERE v.envio_pedido_id = ep.id), '{}') AS volumes_conferidos
+                COALESCE((SELECT array_agg(v.volume ORDER BY v.volume) FROM envio_volumes_conferidos v WHERE v.envio_pedido_id = ep.id), '{}') AS volumes_conferidos,
+                COALESCE((SELECT json_agg(json_build_object('codigo', w.codigo, 'numero', w.numero, 'total', w.total,
+                                  'conferido', EXISTS (SELECT 1 FROM envio_volumes_conferidos c WHERE c.envio_pedido_id = ep.id AND c.volume = w.numero))
+                                  ORDER BY w.numero)
+                            FROM volumes_wms w WHERE w.envio_pedido_id = ep.id), '[]'::json) AS volumes_lista,
+                COALESCE((SELECT json_agg(a.id ORDER BY a.id) FROM envio_anexos a WHERE a.envio_pedido_id = ep.id), '[]'::json) AS fotos
            FROM envio_pedidos ep
           WHERE ep.envio_id = $1
           ORDER BY ep.nf_numero NULLS LAST, ep.numero_erp`,
@@ -343,7 +351,7 @@ const quem = (req) => req.usuario?.nome || req.usuario?.email || null;
 const listaNumeros = (v) => (Array.isArray(v) ? v.map(Number).filter((x) => Number.isSafeInteger(x) && x > 0) : []);
 
 router.use(async (req, res, next) => {
-    try { await garantirEstrutura(); next(); }
+    try { await garantirEstrutura(); await volumesWms.garantirTabela(); next(); }
     catch (erro) { console.error('[envios] estrutura:', erro.message); res.status(500).json({ erro: 'Não consegui preparar as tabelas de envio.' }); }
 });
 
@@ -499,7 +507,10 @@ router.delete('/:id(\\d+)/pedidos/:linhaId(\\d+)', async (req, res) => {
         const envio = await detalhar(id);
         if (!envio) return res.status(404).json({ erro: 'Envio não encontrado.' });
         if (!ehAberto(envio)) return res.status(400).json({ erro: 'Só dá para mexer em envio aberto.' });
-        await pool.query(`DELETE FROM envio_pedidos WHERE envio_id = $1 AND id = $2`, [id, parseInt(req.params.linhaId, 10)]);
+        const linhaId = parseInt(req.params.linhaId, 10);
+        if (!envio.pedidos.some((p) => p.id === linhaId)) return res.status(404).json({ erro: 'Nota não está neste envio.' });
+        await volumesWms.desvincularVolumes([linhaId]);
+        await pool.query(`DELETE FROM envio_pedidos WHERE envio_id = $1 AND id = $2`, [id, linhaId]);
         await pool.query(`UPDATE envios SET atualizado_em = NOW() WHERE id = $1`, [id]);
         res.json(await detalhar(id));
     } catch (erro) {
@@ -550,6 +561,21 @@ router.post('/:id(\\d+)/conferir', async (req, res) => {
         if (!envio) return res.status(404).json({ erro: 'Envio não encontrado.' });
         if (!ehAberto(envio)) return res.status(400).json({ erro: 'Este envio não está aberto.' });
         const codigo = String(req.body?.codigo || '').trim();
+        // Etiqueta nova (02/12/2026): código único do volume (V0000123)
+        if (/^v\d{3,}$/i.test(codigo)) {
+            const { rows: [vol] } = await pool.query(
+                `SELECT w.numero, w.total, w.envio_pedido_id, ep.envio_id, ep.nf_numero, ep.numero_erp
+                   FROM volumes_wms w LEFT JOIN envio_pedidos ep ON ep.id = w.envio_pedido_id
+                  WHERE w.codigo = $1`, [codigo.toUpperCase()]);
+            if (!vol) return res.status(404).json({ erro: `Volume ${codigo.toUpperCase()} não encontrado.` });
+            if (!vol.envio_pedido_id) return res.status(409).json({ erro: `O volume ${codigo.toUpperCase()} (ordem ${vol.numero_erp || '—'}) não está em nenhum envio.` });
+            if (vol.envio_id !== id) return res.status(409).json({ erro: `O volume ${codigo.toUpperCase()} é do envio ${String(vol.envio_id).padStart(6, '0')}, não deste.` });
+            const { rowCount } = await pool.query(
+                `INSERT INTO envio_volumes_conferidos (envio_pedido_id, volume, colaborador) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+                [vol.envio_pedido_id, vol.numero, quem(req)]);
+            return res.json({ jaConferido: rowCount === 0, nf: vol.nf_numero || `ordem ${vol.numero_erp}`, volume: vol.numero, total: vol.total,
+                codigo: codigo.toUpperCase(), envio: await detalhar(id) });
+        }
         const m = /^(\d{1,9})-(.+)-(\d{1,4})$/.exec(codigo);
         if (!m) return res.status(400).json({ erro: `"${codigo}" não é uma etiqueta de volume do WMS.` });
         if (Number(m[1]) !== id) return res.status(409).json({ erro: `Esta etiqueta é do envio ${m[1].padStart(6, '0')}, não deste.` });
@@ -609,6 +635,41 @@ router.post('/:id(\\d+)/anexo', async (req, res) => {
     }
 });
 
+// Foto da conferência dentro de cada nota (como na conferência antiga). Também vai para as fotos de
+// conferência da ordem (pedidos.fotos_conferencia_base64), quando a nota tem ordem no WMS.
+router.post('/:id(\\d+)/pedidos/:linhaId(\\d+)/foto', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const linhaId = parseInt(req.params.linhaId, 10);
+        const img = String(req.body?.imagemBase64 || '');
+        if (!/^data:image\/(jpeg|png|webp);base64,/.test(img)) return res.status(400).json({ erro: 'Envie a foto (imagemBase64).' });
+        const { rows: [l] } = await pool.query(`SELECT id, pedido_id FROM envio_pedidos WHERE id = $1 AND envio_id = $2`, [linhaId, id]);
+        if (!l) return res.status(404).json({ erro: 'Nota não está neste envio.' });
+        const { rows: [a] } = await pool.query(
+            `INSERT INTO envio_anexos (envio_id, envio_pedido_id, tipo, imagem_base64, colaborador) VALUES ($1, $2, 'conferencia', $3, $4) RETURNING id`,
+            [id, linhaId, img, quem(req)]);
+        if (l.pedido_id) {
+            await pool.query(
+                `UPDATE pedidos SET fotos_conferencia_base64 = COALESCE(fotos_conferencia_base64, '[]'::jsonb) || jsonb_build_array($2::text) WHERE id = $1`,
+                [l.pedido_id, img]).catch((e) => console.warn('[envios] foto na ordem:', e.message));
+        }
+        res.status(201).json({ id: a.id });
+    } catch (erro) {
+        console.error('[envios] foto da nota:', erro);
+        res.status(500).json({ erro: 'Falha ao salvar a foto.' });
+    }
+});
+
+router.get('/anexos/:anexoId(\\d+)', async (req, res) => {
+    try {
+        const { rows: [a] } = await pool.query(`SELECT imagem_base64 FROM envio_anexos WHERE id = $1`, [req.params.anexoId]);
+        if (!a) return res.status(404).json({ erro: 'Foto não encontrada.' });
+        res.json({ imagemBase64: a.imagem_base64 });
+    } catch (erro) {
+        res.status(500).json({ erro: 'Falha ao abrir a foto.' });
+    }
+});
+
 router.post('/:id(\\d+)/reabrir', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
@@ -631,6 +692,8 @@ router.post('/:id(\\d+)/cancelar', async (req, res) => {
         const { rowCount } = await cliente.query(
             `UPDATE envios SET status = 'cancelado', atualizado_em = NOW() WHERE id = $1 AND status = 'aberto'`, [id]);
         if (!rowCount) { await cliente.query('ROLLBACK'); return res.status(400).json({ erro: 'Só dá para cancelar envio aberto.' }); }
+        await cliente.query(`DELETE FROM volumes_wms WHERE pedido_id IS NULL AND envio_pedido_id IN (SELECT id FROM envio_pedidos WHERE envio_id = $1)`, [id]);
+        await cliente.query(`UPDATE volumes_wms SET envio_pedido_id = NULL WHERE envio_pedido_id IN (SELECT id FROM envio_pedidos WHERE envio_id = $1)`, [id]);
         await cliente.query(`DELETE FROM envio_pedidos WHERE envio_id = $1`, [id]);
         await cliente.query('COMMIT');
         res.json({ status: 'cancelado' });

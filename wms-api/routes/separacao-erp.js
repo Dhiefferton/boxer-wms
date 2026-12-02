@@ -2044,11 +2044,15 @@ await pool.query(
 `UPDATE pedidos SET etapa_separacao = 'volume_definido', volume_id = $2, volume_quantidade = $3 WHERE id = $1`,
 [pedido.id, primeiroVolumeId, volumesCriados.length || quantidade]
 );
+// 02/12/2026: volumes do WMS com número único (V0000001...), gravados na ordem; vão para dentro da
+// nota quando ela entra num envio (etiqueta de volume e Conferência de embarque). Nunca trava o passo.
+const volumesWms = await require('../lib/volumes-wms').gerarVolumesDoPedido(pedido.id, volumesCriados.length || quantidade);
 res.json({
 status: 'volume_definido',
 volumeId: primeiroVolumeId,
 totalVolumesCriados: volumesCriados.length,
 quantidade,
+volumesWms,
 });
 } catch (erro) {
 console.error(erro?.response?.data || erro);

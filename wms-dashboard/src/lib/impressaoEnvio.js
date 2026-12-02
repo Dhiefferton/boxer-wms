@@ -175,6 +175,7 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
 .vol { line-height: 1; margin-top: 1mm; display: flex; align-items: baseline; gap: 2mm; }
 .vol span { font-size: 8px; font-weight: 700; letter-spacing: .5px; }
 .vol b { font-size: 24px; }
+.cod-vol { font-size: 11px; font-weight: 700; font-family: monospace; letter-spacing: .5px; margin-top: .5mm; }
 `;
 
 export function imprimirEtiquetas(envio, apenasPedidoId = null) {
@@ -182,9 +183,14 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
     const etiquetas = [];
     for (const p of envio.pedidos || []) {
         if (apenasPedidoId && p.linha_id !== apenasPedidoId && p.id !== apenasPedidoId) continue;
-        const total = Math.max(1, Number(p.volumes) || 1);
-        for (let v = 1; v <= total; v++) {
-            const codigo = `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;
+        // 02/12/2026: volumes com código único (V0000123) gerados na Separação / ao entrar no envio
+        const lista = Array.isArray(p.volumes_lista) && p.volumes_lista.length
+            ? p.volumes_lista
+            : Array.from({ length: Math.max(1, Number(p.volumes) || 1) }, (_, i) => ({ numero: i + 1, total: Math.max(1, Number(p.volumes) || 1), codigo: null }));
+        for (const vol of lista) {
+            const v = vol.numero;
+            const total = vol.total || lista.length;
+            const codigo = vol.codigo || `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;
             etiquetas.push(`
                 <div class="etq">
                     <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="transp">${esc(envio.transportadora_nome)}</span></div>
@@ -195,6 +201,7 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
                             <div class="cidade">${esc(p.cidade || '')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
                             <div class="docs">NF <b>${esc(p.nf_numero || '—')}</b><br>Ordem ${esc(p.numero_erp)}</div>
                             <div class="vol"><span>VOLUME</span><b>${v}/${total}</b></div>
+                            ${vol.codigo ? `<div class="cod-vol">${esc(vol.codigo)}</div>` : ''}
                         </div>
                     </div>
                 </div>`);
