@@ -289,14 +289,21 @@ async function trocarDepositoNoZen({ sku, origem, destinoChave, reservaNova }) {
         .filter((l) => Number(l.reservation?.id) === reservaAntiga && (!enderecoDestino || Number(l.address?.id) !== enderecoDestino))
         .sort((a, b) => (Number(a.address?.id) === enderecoOrigem ? 0 : 1) - (Number(b.address?.id) === enderecoOrigem ? 0 : 1) || Number(b.id) - Number(a.id))[0] || null;
 
-    // 1b. livre no endereço do depósito de origem
+    // 1b. livre no endereço do depósito de origem. Almoxarifado (02/12/2026, #114054 no PE.B.05.01.12):
+    //     a peça fica em qualquer endereço do almoxarifado vertical (PE.*), não só no endereço configurado.
+    //     Uma consulta só (linhas livres do SKU) e o filtro de endereço aqui.
     let livre = false;
-    if (!linha && enderecoOrigem) {
-        linha = (await consultar(`reservation.id==0;address.id==${enderecoOrigem};type==REGULAR;productPacking.product.code=='${sku}'`, 1))[0] || null;
+    const ehAlmox = origemChave === 'almoxarifado';
+    if (!linha && (enderecoOrigem || ehAlmox)) {
+        const soltas = await consultar(`reservation.id==0;type==REGULAR;productPacking.product.code=='${sku}'`, 200);
+        const doDeposito = (l) => (enderecoOrigem && Number(l.address?.id) === enderecoOrigem)
+            || (ehAlmox && /^PE\./i.test(String(l.address?.code || '').trim()));
+        linha = soltas.filter(doDeposito)
+            .sort((a, b) => (Number(a.address?.id) === enderecoOrigem ? 0 : 1) - (Number(b.address?.id) === enderecoOrigem ? 0 : 1))[0] || null;
         livre = !!linha;
     }
     if (!linha) {
-        throw falha(409, `Não achei no ZenERP o produto ${sku} do depósito ${origem.label} (nem alocado na reserva ${reservaAntiga}${enderecoOrigem ? `, nem livre no endereço do ${origem.label}` : ''}) - confira no Zen onde está essa unidade. Nada foi alterado.`);
+        throw falha(409, `Não achei no ZenERP o produto ${sku} do depósito ${origem.label} (nem alocado na reserva ${reservaAntiga}${enderecoOrigem || ehAlmox ? `, nem livre no endereço do ${origem.label}${ehAlmox ? ' (PE...)' : ''}` : ''}) - confira no Zen onde está essa unidade. Nada foi alterado.`);
     }
 
     // 2. deixa a linha alocada na reserva do depósito novo
