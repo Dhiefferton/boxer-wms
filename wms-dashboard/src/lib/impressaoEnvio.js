@@ -161,27 +161,36 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
 .etq { width: 10cm; height: 5cm; padding: 2mm 3mm; overflow: hidden; display: flex; flex-direction: column; page-break-after: always; break-after: page; }
 .etq:last-child { page-break-after: auto; break-after: auto; }
 .l1 { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5px solid #000; padding-bottom: 1mm; gap: 2mm; }
-.l1 img { height: 5mm; }
-.l1 .env { font-size: 10px; font-weight: 700; white-space: nowrap; }
-.l1 .nf { font-size: 10px; white-space: nowrap; }
-.l1 .nf b { font-size: 14px; }
+.l1 img { height: 6mm; }
+.l1 .env { font-size: 13px; font-weight: 700; white-space: nowrap; }
+.l1 .nf { font-size: 12px; white-space: nowrap; }
+.l1 .nf b { font-size: 19px; }
 .corpo { flex: 1; min-height: 0; display: flex; gap: 2.5mm; margin-top: 1.5mm; }
 .esq { width: 2.9cm; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; }
 .qr { width: 2.8cm; height: 2.8cm; }
 .qr svg { width: 100%; height: 100%; display: block; }
-.cod { margin-top: 1mm; font-family: 'Courier New', monospace; font-weight: 700; font-size: 11px; letter-spacing: .3px; text-align: center; white-space: nowrap; }
-.cod.longo { font-size: 8px; letter-spacing: 0; }
+.cod { margin-top: 1mm; font-family: 'Courier New', monospace; font-weight: 700; font-size: 13px; letter-spacing: .3px; text-align: center; white-space: nowrap; }
+.cod.longo { font-size: 9px; letter-spacing: 0; }
 .rodape { margin-top: auto; display: flex; justify-content: space-between; align-items: flex-end; gap: 2mm; }
 .vol { text-align: right; line-height: 1; }
-.vol span { display: block; font-size: 7px; font-weight: 700; letter-spacing: .6px; }
-.vol b { font-size: 24px; }
+.vol span { display: block; font-size: 8.5px; font-weight: 700; letter-spacing: .6px; }
+.vol b { font-size: 30px; }
 .dir { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid #000; padding-left: 2.5mm; }
-.rot { font-size: 6.5px; font-weight: 700; letter-spacing: .6px; color: #333; text-transform: uppercase; }
-.cliente { font-size: 13px; font-weight: 700; line-height: 1.15; max-height: 2.3em; overflow: hidden; }
-.cidade { font-size: 12px; font-weight: 700; margin-top: .4mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rot { font-size: 8px; font-weight: 700; letter-spacing: .6px; color: #333; text-transform: uppercase; }
+.cliente { font-size: 16px; font-weight: 700; line-height: 1.15; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex-shrink: 0; }
+.cliente.longo { font-size: 13px; }
+.dir > * { flex-shrink: 0; }
+.dir { overflow: hidden; }
+.apertada .cidade { font-size: 13px; }
+.apertada .transp { font-size: 12px; }
+.apertada .bloco { margin-top: .6mm; }
+.apertada .rot { font-size: 7px; }
+.apertada .vol b { font-size: 24px; }
+.apertada .ordem { font-size: 10px; }
+.cidade { font-size: 15px; font-weight: 700; margin-top: .4mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bloco { margin-top: 1.3mm; }
-.transp { font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ordem { font-size: 9px; color: #222; padding-bottom: 1mm; }
+.transp { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ordem { font-size: 11.5px; color: #222; padding-bottom: 1mm; }
 `;
 
 export function imprimirEtiquetas(envio, apenasPedidoId = null) {
@@ -198,7 +207,7 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
             const total = vol.total || lista.length;
             const codigo = vol.codigo || `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;
             etiquetas.push(`
-                <div class="etq">
+                <div class="etq${String(p.cliente_nome || '').length > 26 && p.redespacho ? ' apertada' : ''}">
                     <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="nf">NF <b>${esc(p.nf_numero || '—')}</b></span></div>
                     <div class="corpo">
                         <div class="esq">
@@ -207,7 +216,7 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
                         </div>
                         <div class="dir">
                             <div class="rot">Destinatário</div>
-                            <div class="cliente">${esc(p.cliente_nome || '—')}</div>
+                            <div class="cliente${String(p.cliente_nome || '').length > 26 ? ' longo' : ''}">${esc(p.cliente_nome || '—')}</div>
                             <div class="cidade">${esc(p.cidade || '—')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
                             <div class="bloco"><div class="rot">Transportadora</div><div class="transp">${esc(envio.transportadora_nome)}</div></div>
                             ${p.redespacho ? `<div class="bloco"><div class="rot">Redespacho</div><div class="transp">${esc(p.redespacho)}</div></div>` : ''}
