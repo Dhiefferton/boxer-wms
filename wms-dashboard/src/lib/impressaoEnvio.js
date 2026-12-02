@@ -162,20 +162,24 @@ body { margin: 0; font-family: Arial, Helvetica, sans-serif; color: #000; }
 .etq:last-child { page-break-after: auto; break-after: auto; }
 .l1 { display: flex; justify-content: space-between; align-items: center; border-bottom: 1.5px solid #000; padding-bottom: 1mm; gap: 2mm; }
 .l1 img { height: 5mm; }
-.l1 .env { font-size: 9px; font-weight: 700; white-space: nowrap; }
-.l1 .transp { font-size: 9px; font-weight: 700; max-width: 5.2cm; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.corpo { flex: 1; min-height: 0; display: flex; gap: 3mm; margin-top: 1.5mm; }
-.qr { width: 3.3cm; height: 3.3cm; flex-shrink: 0; }
+.l1 .env { font-size: 10px; font-weight: 700; white-space: nowrap; }
+.l1 .nf { font-size: 10px; white-space: nowrap; }
+.l1 .nf b { font-size: 14px; }
+.corpo { flex: 1; min-height: 0; display: flex; gap: 2.5mm; margin-top: 1.5mm; }
+.esq { width: 2.6cm; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; }
+.qr { width: 2.5cm; height: 2.5cm; }
 .qr svg { width: 100%; height: 100%; display: block; }
-.info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.cliente { font-size: 11px; font-weight: 700; line-height: 1.15; max-height: 2.35em; overflow: hidden; }
-.cidade { font-size: 11px; font-weight: 700; margin-top: .5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.docs { font-size: 10px; line-height: 1.25; margin-top: auto; }
-.docs b { font-size: 15px; }
-.vol { line-height: 1; margin-top: 1mm; display: flex; align-items: baseline; gap: 2mm; }
-.vol span { font-size: 8px; font-weight: 700; letter-spacing: .5px; }
-.vol b { font-size: 24px; }
-.cod-vol { font-size: 11px; font-weight: 700; font-family: monospace; letter-spacing: .5px; margin-top: .5mm; }
+.cod { margin-top: 1mm; font-family: 'Courier New', monospace; font-weight: 700; font-size: 11px; letter-spacing: .3px; text-align: center; }
+.vol { margin-top: auto; text-align: center; line-height: 1; }
+.vol span { display: block; font-size: 7px; font-weight: 700; letter-spacing: .6px; }
+.vol b { font-size: 20px; }
+.dir { flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid #000; padding-left: 2.5mm; }
+.rot { font-size: 6.5px; font-weight: 700; letter-spacing: .6px; color: #333; text-transform: uppercase; }
+.cliente { font-size: 13px; font-weight: 700; line-height: 1.15; max-height: 2.3em; overflow: hidden; }
+.cidade { font-size: 12px; font-weight: 700; margin-top: .4mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bloco { margin-top: 1.3mm; }
+.transp { font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ordem { margin-top: auto; font-size: 9px; color: #222; }
 `;
 
 export function imprimirEtiquetas(envio, apenasPedidoId = null) {
@@ -193,15 +197,20 @@ export function imprimirEtiquetas(envio, apenasPedidoId = null) {
             const codigo = vol.codigo || `${numero}-${p.nf_numero || `OS${p.numero_erp}`}-${v}`;
             etiquetas.push(`
                 <div class="etq">
-                    <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="transp">${esc(envio.transportadora_nome)}</span></div>
+                    <div class="l1"><img src="${logoUrl()}" alt="Boxer"><span class="env">ENVIO ${numero}</span><span class="nf">NF <b>${esc(p.nf_numero || '—')}</b></span></div>
                     <div class="corpo">
-                        <div class="qr">${qrCode(codigo)}</div>
-                        <div class="info">
-                            <div class="cliente">${esc(p.cliente_nome)}</div>
-                            <div class="cidade">${esc(p.cidade || '')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
-                            <div class="docs">NF <b>${esc(p.nf_numero || '—')}</b><br>Ordem ${esc(p.numero_erp)}</div>
+                        <div class="esq">
+                            <div class="qr">${qrCode(codigo)}</div>
+                            <div class="cod">${esc(vol.codigo || codigo)}</div>
                             <div class="vol"><span>VOLUME</span><b>${v}/${total}</b></div>
-                            ${vol.codigo ? `<div class="cod-vol">${esc(vol.codigo)}</div>` : ''}
+                        </div>
+                        <div class="dir">
+                            <div class="rot">Destinatário</div>
+                            <div class="cliente">${esc(p.cliente_nome || '—')}</div>
+                            <div class="cidade">${esc(p.cidade || '—')}${p.uf ? ` - ${esc(p.uf)}` : ''}</div>
+                            <div class="bloco"><div class="rot">Transportadora</div><div class="transp">${esc(envio.transportadora_nome)}</div></div>
+                            ${p.redespacho ? `<div class="bloco"><div class="rot">Redespacho</div><div class="transp">${esc(p.redespacho)}</div></div>` : ''}
+                            <div class="ordem">${p.numero_erp ? `Ordem ${esc(p.numero_erp)}` : ''}</div>
                         </div>
                     </div>
                 </div>`);
