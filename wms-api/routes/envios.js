@@ -110,9 +110,11 @@ function garantirEstrutura() {
                 lido_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual TEXT;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS tipo_frete TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual_por TEXT;
             CREATE INDEX IF NOT EXISTS idx_notas_saida_envio_data ON notas_saida_envio(data);
             CREATE TABLE IF NOT EXISTS envios_sync (id INTEGER PRIMARY KEY, ultimo_dia DATE, atualizado_em TIMESTAMPTZ);
+            ALTER TABLE envios_sync ADD COLUMN IF NOT EXISTS releu_frete BOOLEAN NOT NULL DEFAULT false;
             CREATE TABLE IF NOT EXISTS envio_volumes_conferidos (
                 id SERIAL PRIMARY KEY,
                 envio_pedido_id INTEGER NOT NULL REFERENCES envio_pedidos(id) ON DELETE CASCADE,
@@ -172,6 +174,8 @@ function extrairDadosNota(nota) {
         status: nota.status || null,
         tags: Array.isArray(nota.tags) ? nota.tags.join(',') : (nota.tags || null),
         transportadora: transportadora ? String(transportadora).trim() : null,
+        tipo_frete: primeiro(nota.freightType, transporte.freightType, nota.shippingType, nota.freightModality) != null
+            ? String(primeiro(nota.freightType, transporte.freightType, nota.shippingType, nota.freightModality)).toUpperCase() : null,
         cliente: nomeDe(pessoa),
         cidade: cidade ? String(cidade) : null,
         uf: uf ? String(uf).slice(0, 2).toUpperCase() : null,
@@ -194,17 +198,18 @@ async function gravarNotas(lista, detalheLido) {
     const dados = lista.filter((d) => d && d.nf_id);
     if (!dados.length) return;
     await pool.query(
-        `INSERT INTO notas_saida_envio (nf_id, numero, serie, data, status, tags, transportadora, cliente, cidade, uf, volumes,
+        `INSERT INTO notas_saida_envio (nf_id, numero, serie, data, status, tags, transportadora, tipo_frete, cliente, cidade, uf, volumes,
                                         peso_liquido, peso_bruto, valor, redespacho, outgoing_list_id, detalhe_lido, lido_em)
-         SELECT nf_id, numero, serie, data, status, tags, transportadora, cliente, cidade, uf, volumes,
+         SELECT nf_id, numero, serie, data, status, tags, transportadora, tipo_frete, cliente, cidade, uf, volumes,
                 peso_liquido, peso_bruto, valor, redespacho, outgoing_list_id, $2, NOW()
            FROM jsonb_to_recordset($1::jsonb) AS x(nf_id bigint, numero text, serie text, data date, status text, tags text,
-                transportadora text, cliente text, cidade text, uf text, volumes int, peso_liquido numeric, peso_bruto numeric,
+                transportadora text, tipo_frete text, cliente text, cidade text, uf text, volumes int, peso_liquido numeric, peso_bruto numeric,
                 valor numeric, redespacho text, outgoing_list_id bigint)
          ON CONFLICT (nf_id) DO UPDATE SET numero = EXCLUDED.numero, serie = COALESCE(EXCLUDED.serie, notas_saida_envio.serie),
            data = COALESCE(EXCLUDED.data, notas_saida_envio.data), status = COALESCE(EXCLUDED.status, notas_saida_envio.status),
            tags = COALESCE(EXCLUDED.tags, notas_saida_envio.tags),
            transportadora = COALESCE(EXCLUDED.transportadora, notas_saida_envio.transportadora),
+           tipo_frete = COALESCE(EXCLUDED.tipo_frete, notas_saida_envio.tipo_frete),
            cliente = COALESCE(EXCLUDED.cliente, notas_saida_envio.cliente),
            cidade = COALESCE(EXCLUDED.cidade, notas_saida_envio.cidade), uf = COALESCE(EXCLUDED.uf, notas_saida_envio.uf),
            volumes = COALESCE(EXCLUDED.volumes, notas_saida_envio.volumes),
@@ -233,9 +238,17 @@ function sincronizarNotas({ forcar = false, orcamentoMs = 9000 } = {}) {
     const fim = Date.now() + orcamentoMs;
     sincronizando = (async () => {
         try {
-            const { rows: [st] } = await pool.query(`SELECT ultimo_dia::text AS ultimo_dia FROM envios_sync WHERE id = 1`);
+            const { rows: [st] } = await pool.query(`SELECT ultimo_dia::text AS ultimo_dia, releu_frete FROM envios_sync WHERE id = 1`);
             const hoje = hojeSP();
             let dia = st?.ultimo_dia ? somarDias(st.ultimo_dia, -1) : FATURADOS_DESDE;
+            // 02/12/2026: notas copiadas antes de existir o tipo de frete são relidas UMA vez (listagem desde o
+            // início + detalhe de novo das que ficaram sem tipo de frete)
+            if (st && !st.releu_frete) {
+                dia = FATURADOS_DESDE;
+                await pool.query(`UPDATE notas_saida_envio SET detalhe_lido = false WHERE tipo_frete IS NULL AND detalhe_lido`);
+                // marca já e volta o "último dia" para o início: a releitura segue nas próximas chamadas como a cópia normal
+                await pool.query(`UPDATE envios_sync SET releu_frete = true, ultimo_dia = $1::date WHERE id = 1`, [FATURADOS_DESDE]);
+            }
             if (dia < FATURADOS_DESDE) dia = FATURADOS_DESDE;
             let completo = true;
             for (; dia <= hoje; dia = somarDias(dia, 1)) {
@@ -286,7 +299,10 @@ function sincronizarNotas({ forcar = false, orcamentoMs = 9000 } = {}) {
 // Notas disponíveis (fora de envio) com a transportadora final (da nota ou, sem ela, a da ordem no WMS)
 const SQL_NOTAS = `
     SELECT n.nf_id, n.numero AS nf_numero, n.serie AS nf_serie, n.data, n.status, n.tags,
-           COALESCE(NULLIF(TRIM(n.transportadora_manual), ''), NULLIF(TRIM(n.transportadora), ''), NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
+           COALESCE(NULLIF(TRIM(n.transportadora_manual), ''), NULLIF(TRIM(n.transportadora), ''),
+                    CASE WHEN n.tipo_frete ~ '(RECIP|DESTIN|RECEIV)' THEN 'Próprio (cliente retira)' END,
+                    NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
+           n.tipo_frete,
            n.transportadora AS transportadora_nota, n.transportadora_manual,
            COALESCE(n.cliente, p.cliente_nome) AS cliente_nome, n.cidade, n.uf,
            COALESCE(NULLIF((SELECT COUNT(*) FROM volumes_wms w WHERE w.pedido_id = p.id)::int, 0), n.volumes, p.volume_quantidade, NULLIF((SELECT COUNT(*) FROM volumes_conferidos v WHERE v.pedido_id = p.id)::int, 0)) AS volumes,
@@ -304,7 +320,10 @@ async function notasDisponiveis(ids = null) {
           ORDER BY n.data, n.numero`,
         [FATURADOS_DESDE, ids]
     );
-    return rows.filter((n) => !STATUS_FORA.test(String(n.status || '')) && !MARKETPLACE.test(String(n.tags || ''))
+    // 02/12/2026: nota sem transportadora com frete por conta do EMITENTE não entra (nem pela transportadora da ordem)
+    const emitenteSemTransp = (n) => !String(n.transportadora_manual || '').trim() && !String(n.transportadora_nota || '').trim()
+        && /ISSUER|EMIT|SENDER/.test(String(n.tipo_frete || ''));
+    return rows.filter((n) => !emitenteSemTransp(n) && !STATUS_FORA.test(String(n.status || '')) && !MARKETPLACE.test(String(n.tags || ''))
         && !foraDoEnvio(n.transportadora_nome));
 }
 
