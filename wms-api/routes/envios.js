@@ -654,6 +654,27 @@ router.post('/:id(\\d+)/anexo', async (req, res) => {
     }
 });
 
+// Corrigir a quantidade de volumes de uma nota (envio aberto). Volumes antigos (sem código) ganham os códigos.
+router.post('/:id(\\d+)/pedidos/:linhaId(\\d+)/volumes', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const linhaId = parseInt(req.params.linhaId, 10);
+        const quantidade = Number(req.body?.quantidade);
+        if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > 500) return res.status(400).json({ erro: 'Informe a quantidade de volumes (1 a 500).' });
+        const envio = await detalhar(id);
+        if (!envio) return res.status(404).json({ erro: 'Envio não encontrado.' });
+        if (!ehAberto(envio)) return res.status(400).json({ erro: 'O envio já saiu: reabra o envio para corrigir os volumes.' });
+        if (!envio.pedidos.some((p) => p.id === linhaId)) return res.status(404).json({ erro: 'Nota não está neste envio.' });
+        await volumesWms.vincularVolumesNasLinhas([linhaId]); // nota antiga sem volumes com código: cria antes
+        const r = await volumesWms.ajustarVolumesDaLinha(linhaId, quantidade);
+        await pool.query(`UPDATE envios SET atualizado_em = NOW() WHERE id = $1`, [id]);
+        res.json({ ...r, envio: await detalhar(id) });
+    } catch (erro) {
+        console.error('[envios] corrigir volumes:', erro);
+        res.status(500).json({ erro: 'Falha ao corrigir os volumes.' });
+    }
+});
+
 // Foto da conferência dentro de cada nota (como na conferência antiga). Também vai para as fotos de
 // conferência da ordem (pedidos.fotos_conferencia_base64), quando a nota tem ordem no WMS.
 router.post('/:id(\\d+)/pedidos/:linhaId(\\d+)/foto', async (req, res) => {

@@ -91,4 +91,28 @@ async function desvincularVolumes(linhaIds) {
     await pool.query(`UPDATE volumes_wms SET envio_pedido_id = NULL WHERE envio_pedido_id = ANY($1::int[])`, [linhaIds]);
 }
 
-module.exports = { garantirTabela, gerarVolumesDoPedido, vincularVolumesNasLinhas, desvincularVolumes };
+/** Corrige a quantidade de volumes de uma nota já no envio (02/12/2026: "às vezes a minuta já está
+ *  pronta e pedem para corrigir o volume"). Aumentar: cria os volumes que faltam (próximos números);
+ *  diminuir: apaga os últimos (e a conferência deles). Os códigos que ficam não mudam; o total (x/y) é
+ *  atualizado em todos - reimprimir as etiquetas da nota. Tudo em lote. */
+async function ajustarVolumesDaLinha(linhaId, quantidade) {
+    await garantirTabela();
+    const novo = Math.min(Math.max(1, Math.floor(Number(quantidade) || 0)), MAX_VOLUMES);
+    const { rows: [l] } = await pool.query(`SELECT id, pedido_id, nf_id FROM envio_pedidos WHERE id = $1`, [linhaId]);
+    if (!l) throw new Error('Nota não encontrada no envio.');
+    const { rows: [{ atual }] } = await pool.query(`SELECT COUNT(*)::int AS atual FROM volumes_wms WHERE envio_pedido_id = $1`, [linhaId]);
+    if (novo > atual) {
+        await pool.query(
+            `INSERT INTO volumes_wms (codigo, numero, total, pedido_id, nf_id, envio_pedido_id)
+             SELECT ${SQL_CODIGO}, s.g, $2, $3, $4, $1 FROM (SELECT g FROM generate_series($5::int + 1, $2::int) g ORDER BY g) s`,
+            [linhaId, novo, l.pedido_id, l.nf_id, atual]);
+    } else if (novo < atual) {
+        await pool.query(`DELETE FROM envio_volumes_conferidos WHERE envio_pedido_id = $1 AND volume > $2`, [linhaId, novo]);
+        await pool.query(`DELETE FROM volumes_wms WHERE envio_pedido_id = $1 AND numero > $2`, [linhaId, novo]);
+    }
+    await pool.query(`UPDATE volumes_wms SET total = $2 WHERE envio_pedido_id = $1`, [linhaId, novo]);
+    await pool.query(`UPDATE envio_pedidos SET volumes = $2 WHERE id = $1`, [linhaId, novo]);
+    return { anterior: atual, novo };
+}
+
+module.exports = { garantirTabela, gerarVolumesDoPedido, vincularVolumesNasLinhas, desvincularVolumes, ajustarVolumesDaLinha };

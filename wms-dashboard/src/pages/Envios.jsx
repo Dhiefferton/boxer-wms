@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch, Shuffle } from 'lucide-react';
+import { Truck, RotateCw, Printer, Tags, Plus, X, ArrowLeft, RefreshCw, Ban, Undo2, Send, FileSearch, Shuffle, Pencil } from 'lucide-react';
 import { api } from '../api.js';
 import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
 import { imprimirMinuta, imprimirEtiquetas, totaisEnvio, numeroEnvio } from '../lib/impressaoEnvio.js';
@@ -281,6 +281,26 @@ function DetalheEnvio({ id, voltar }) {
     const aberto = envio.status === 'aberto';
     const semNota = envio.pedidos.filter((p) => !p.nf_numero).length;
 
+    // Corrigir volumes depois da minuta pronta (02/12/2026). Depois reimprime as etiquetas da nota.
+    async function corrigirVolumes(p) {
+        const atual = p.volumes ?? 1;
+        const txt = window.prompt(`NF ${p.nf_numero || p.numero_erp}: quantos volumes? (hoje: ${atual})`, String(atual));
+        if (txt == null) return;
+        const quantidade = parseInt(txt, 10);
+        if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > 500) { setErro('Quantidade inválida (1 a 500).'); return; }
+        if (quantidade === atual) return;
+        if (quantidade < atual && (p.volumes_conferidos || []).some((v) => v > quantidade)
+            && !window.confirm(`Os volumes acima de ${quantidade} já foram conferidos e a conferência deles será apagada. Continuar?`)) return;
+        await executar('volumes', async () => {
+            const r = await api.post(`/envios/${id}/pedidos/${p.linha_id}/volumes`, { quantidade });
+            if (window.confirm(`Volumes da NF ${p.nf_numero || p.numero_erp}: ${r.anterior} → ${r.novo}. Imprimir as etiquetas desta nota de novo?`)) {
+                const linha = r.envio.pedidos.find((x) => x.linha_id === p.linha_id);
+                if (linha) imprimirEtiquetas(r.envio, linha.linha_id);
+            }
+            return r.envio;
+        });
+    }
+
     // Diagnóstico (01/12/2026): mostra o JSON da nota que veio do Zen, para acertar os campos que vieram vazios
     async function verNotaBruta(p) {
         const janela = window.open('', '_blank', 'width=900,height=700');
@@ -401,7 +421,14 @@ function DetalheEnvio({ id, voltar }) {
                                 <td style={{ padding: 8 }}>{p.numero_erp}</td>
                                 <td style={{ padding: 8 }}>{p.cliente_nome}</td>
                                 <td style={{ padding: 8 }}>{[p.cidade, p.uf].filter(Boolean).join(' - ') || '—'}</td>
-                                <td style={{ padding: 8, textAlign: 'right' }}>{p.volumes ?? '—'}{(p.volumes_conferidos || []).length > 0 && <div style={{ fontSize: 11, color: 'var(--success-text)' }}>{p.volumes_conferidos.length} conferido(s)</div>}</td>
+                                <td style={{ padding: 8, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                    {p.volumes ?? '—'}
+                                    {aberto && (
+                                        <button title="Corrigir a quantidade de volumes desta nota" style={{ padding: '2px 6px', marginLeft: 6 }} disabled={!!ocupado}
+                                            onClick={() => corrigirVolumes(p)}><Pencil size={12} /></button>
+                                    )}
+                                    {(p.volumes_conferidos || []).length > 0 && <div style={{ fontSize: 11, color: 'var(--success-text)' }}>{p.volumes_conferidos.length} conferido(s)</div>}
+                                </td>
                                 <td style={{ padding: 8, textAlign: 'right' }}>{kg(p.peso_bruto)}</td>
                                 <td style={{ padding: 8, textAlign: 'right' }}>{p.valor != null ? moeda(p.valor) : '—'}</td>
                                 <td style={{ padding: 8 }}>{p.redespacho || ''}</td>
