@@ -5,7 +5,7 @@
 // O Operações junta isso com o Pipefy (Suporte, Lojinha, Loja faturada, Orçamento) e com as
 // telas da Lojinha e do Orçamento, no mesmo link que o Power Query já usa.
 //
-// O que vai (a partir de OPERACOES_TEMPOS_DESDE, padrão 2026-12-01, hora de Brasília):
+// O que vai (a partir de OPERACOES_TEMPOS_DESDE, padrão 2026-11-01 desde 02/12/2026 - o Operações usa o Almoxarifado de novembro e ignora a Expedição antes de 01/12, hora de Brasília):
 //   - separação: ordens dos perfis OPERACOES_TEMPOS_PERFIS (padrão EXPEDICAO,ALMOXARIFADO) com a
 //     reserva finalizada. Perfil ALMOXARIFADO: todas as bipagens. Outros perfis: só as peças do
 //     almoxarifado (produto "separado pelo Almoxarifado"); ordem sem peça do almoxarifado não vai.
@@ -24,7 +24,7 @@ const pool = require('../db');
 const lista = (v, padrao) => String(v || padrao).split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 const perfisPrincipais = () => lista(process.env.OPERACOES_TEMPOS_PERFIS, 'EXPEDICAO,ALMOXARIFADO');
 const perfisTelas = () => lista(process.env.OPERACOES_TEMPOS_PERFIS_TELAS, 'LOJINHA,ORCAMENTO,SUPORTE');
-const desde = () => (/^\d{4}-\d{2}-\d{2}$/.test(process.env.OPERACOES_TEMPOS_DESDE || '') ? process.env.OPERACOES_TEMPOS_DESDE : '2026-12-01');
+const desde = () => (/^\d{4}-\d{2}-\d{2}$/.test(process.env.OPERACOES_TEMPOS_DESDE || '') ? process.env.OPERACOES_TEMPOS_DESDE : '2026-11-01');
 const configurado = () => !!(process.env.BOXER_OPERACOES_API_URL && process.env.BOXER_OPERACOES_API_KEY);
 
 const ETAPAS_RESERVA_FINALIZADA = ['reserva_finalizada', 'volume_definido', 'romaneio_finalizado', 'nota_liberada', 'embarque_liberado', 'concluido_no_erp'];
