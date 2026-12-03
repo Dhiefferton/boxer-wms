@@ -2053,7 +2053,8 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 await chamarComVerificacao(
 () => zenErpPost(`/material/outgoingListOpVolumeCreateAuto/${pedido.outgoing_list_id}`, { quantity: quantidade }),
 () => zenErpGet(`/material/outgoingList/${pedido.outgoing_list_id}`).then((r) => r.data?.status),
-['PICKED', 'PACKED']
+// 03/12/2026: romaneio já embalado/faturado por fora no Zen também segue (não prende a ordem)
+(st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
 );
 
 const respostaVolumes = await zenErpGet('/material/volume', {
