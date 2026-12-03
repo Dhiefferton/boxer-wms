@@ -198,6 +198,64 @@ function extrairDadosNota(nota) {
     };
 }
 
+// Peso líquido / bruto (03/12/2026): a nota de saída do Zen não traz o total pronto (o "Peso
+// líquido" da tela do Zen é calculado pelos itens - mesmo achado de routes/frotas-nota.js).
+// Soma quantidade x peso do produto (netWeightKg / grossWeightKg) de cada item. Em LOTE:
+// uma consulta de itens para várias notas (invoice.id=in=(...)), paginada.
+async function pesosDasNotas(nfIds) {
+    const ids = [...new Set((nfIds || []).map(Number).filter((x) => Number.isSafeInteger(x) && x > 0))];
+    const pesos = new Map();
+    for (let i = 0; i < ids.length; i += 40) {
+        const lote = ids.slice(i, i + 40);
+        let pagina = 0;
+        for (;;) {
+            const r = await zenErpGet('/fiscal/outgoingInvoiceItem', { q: `invoice.id=in=(${lote.join(',')})`, max: 500, first: pagina * 500 });
+            const itens = Array.isArray(r.data) ? r.data : (r.data?.data || []);
+            for (const it of itens) {
+                const nf = Number(it.invoice?.id ?? it.outgoingInvoice?.id);
+                if (!nf) continue;
+                const prod = it.productPacking?.product || it.product || {};
+                const qtd = Number(it.quantity);
+                if (!Number.isFinite(qtd)) continue;
+                const p = pesos.get(nf) || { liquido: null, bruto: null };
+                const liq = Number(prod.netWeightKg), bru = Number(prod.grossWeightKg);
+                if (prod.netWeightKg != null && Number.isFinite(liq)) p.liquido = (p.liquido || 0) + liq * qtd;
+                if (prod.grossWeightKg != null && Number.isFinite(bru)) p.bruto = (p.bruto || 0) + bru * qtd;
+                pesos.set(nf, p);
+            }
+            if (itens.length < 500) break;
+            pagina += 1;
+        }
+    }
+    for (const p of pesos.values()) {
+        if (p.liquido != null) p.liquido = Math.round(p.liquido * 1000) / 1000;
+        if (p.bruto != null) p.bruto = Math.round(p.bruto * 1000) / 1000;
+        if (p.bruto == null && p.liquido != null) p.bruto = p.liquido; // produto sem peso bruto: usa o líquido
+    }
+    return pesos;
+}
+
+// Preenche o peso das notas do envio que ainda estão sem peso (ou todas, com forcar). Nunca lança.
+async function completarPesosDoEnvio(envioId, forcar = false) {
+    try {
+        const { rows } = await pool.query(
+            `SELECT id, nf_id FROM envio_pedidos WHERE envio_id = $1 AND nf_id IS NOT NULL
+               AND ($2 OR peso_liquido IS NULL OR peso_bruto IS NULL OR peso_liquido = 0)`, [envioId, forcar]);
+        if (!rows.length) return;
+        const pesos = await pesosDasNotas(rows.map((r) => r.nf_id));
+        for (const l of rows) {
+            const p = pesos.get(Number(l.nf_id));
+            if (!p || (p.liquido == null && p.bruto == null)) continue;
+            await pool.query(`UPDATE envio_pedidos SET peso_liquido = COALESCE($2, peso_liquido), peso_bruto = COALESCE($3, peso_bruto) WHERE id = $1`,
+                [l.id, p.liquido, p.bruto]);
+            await pool.query(`UPDATE notas_saida_envio SET peso_liquido = COALESCE($2, peso_liquido), peso_bruto = COALESCE($3, peso_bruto) WHERE nf_id = $1`,
+                [l.nf_id, p.liquido, p.bruto]);
+        }
+    } catch (e) {
+        console.warn('[envios] peso das notas:', e?.response?.data || e.message);
+    }
+}
+
 async function lerDetalheNota(nfId) {
     const r = await zenErpGet(`/fiscal/outgoingInvoice/${nfId}`, {});
     return r.data?.data || r.data || null;
@@ -433,6 +491,7 @@ router.post('/', async (req, res) => {
             await pool.query(`DELETE FROM envios WHERE id = $1`, [envio.id]);
             return res.status(409).json({ erro: 'Essas notas já estão em outro envio (ou não estão mais disponíveis).' });
         }
+        await completarPesosDoEnvio(envio.id);
         res.status(201).json(await detalhar(envio.id));
     } catch (erro) {
         console.error('[envios] criar:', erro);
@@ -554,6 +613,7 @@ router.post('/:id(\\d+)/pedidos', async (req, res) => {
         if (!ids.length) return res.status(400).json({ erro: 'Marque pelo menos uma nota.' });
         await inserirNotas(id, ids);
         await pool.query(`UPDATE envios SET atualizado_em = NOW() WHERE id = $1`, [id]);
+        await completarPesosDoEnvio(id);
         res.json(await detalhar(id));
     } catch (erro) {
         console.error('[envios] acrescentar:', erro);
@@ -606,6 +666,7 @@ router.post('/:id(\\d+)/atualizar-notas', async (req, res) => {
             }
         };
         await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador()]);
+        await completarPesosDoEnvio(id, true);
         res.json(await detalhar(id));
     } catch (erro) {
         console.error('[envios] atualizar-notas:', erro);
