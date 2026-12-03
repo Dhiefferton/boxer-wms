@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth/AuthContext.jsx';
-import { useDefinirTitulo } from '../contexts/TituloPaginaContext.jsx';
+import { useDefinirTitulo, useAcoesTopo } from '../contexts/TituloPaginaContext.jsx';
 import AcompanhamentoInventario from '../components/AcompanhamentoInventario.jsx';
 
 export default function Divergencias() {
@@ -18,6 +18,14 @@ export default function Divergencias() {
     const [gerando, setGerando] = useState(null);
     const [skusInventario, setSkusInventario] = useState('');
     const [versaoAcomp, setVersaoAcomp] = useState(0); // gerou rodada nova: o acompanhamento abre nela
+    // Botão discreto "Novo inventário" no topo, ao lado do Buscar (03/12/2026)
+    useAcoesTopo(somenteLeitura ? null : (
+        <button type="button" onClick={() => { setMensagem(null); setNovoAberto(true); }} title="Novo inventário"
+            style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, padding: '0 12px', width: 'auto', minHeight: 'auto',
+                border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-secondary)', borderRadius: 8, fontSize: 13, fontWeight: 500, cursor: 'pointer' }}>
+            + Novo inventário
+        </button>
+    ), [somenteLeitura]);
 
     function carregar() {
         api.get('/inventario/divergencias').then(setLista);
@@ -102,19 +110,11 @@ export default function Divergencias() {
     return (
         <div style={{ maxWidth: 1200, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
             <AcompanhamentoInventario key={versaoAcomp} />
+            {mensagem && !novoAberto && !selecionada && (
+                <p style={{ fontSize: 13, margin: 0, padding: '8px 12px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>{mensagem}</p>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16, alignItems: 'start' }}>
-                {!somenteLeitura && (
-                    <div className="card">
-                        <p style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>Inventário</p>
-                        <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
-                            Conta o vertical e o picking. O andamento aparece no acompanhamento acima, em tempo real.
-                        </p>
-                        <button onClick={() => { setMensagem(null); setNovoAberto(true); }} style={{ width: '100%' }}>+ Novo inventário</button>
-                        {mensagem && !novoAberto && <p style={{ fontSize: 13, margin: '12px 0 0' }}>{mensagem}</p>}
-                    </div>
-                )}
-
                 {novoAberto && (
                     <div onClick={() => !gerando && setNovoAberto(false)} style={{
                         position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,8,59,0.45)',

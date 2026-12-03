@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import { ChevronDown, Lock, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, Workflow } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { useTema } from '../theme/TemaContext.jsx';
-import { useTituloPaginaAtual } from '../contexts/TituloPaginaContext.jsx';
+import { useTituloPaginaAtual, useAcoesTopoAtuais } from '../contexts/TituloPaginaContext.jsx';
 import TrocarSenha from '../pages/TrocarSenha.jsx';
 import FluxoSistema from './FluxoSistema.jsx';
 import BuscaGlobal from './BuscaGlobal.jsx';
@@ -66,6 +66,7 @@ export default function LayoutSidebar({ children }) {
     const { tema, alternarTema } = useTema();
     const location = useLocation();
     const tituloPagina = useTituloPaginaAtual();
+    const acoesTopo = useAcoesTopoAtuais();
     const telaGrande = useTelaGrande();
 
     const cfgMenu = colaborador?.menu?.dashboard;
@@ -274,13 +275,14 @@ export default function LayoutSidebar({ children }) {
                         <Menu size={22} />
                     </button>
                     {tituloPagina && <h1 className="wms-shell-titulo">{tituloPagina}</h1>}
+                    {acoesTopo && <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>{acoesTopo}</div>}
                     <button
                         type="button"
                         onClick={() => setBuscaAberta(true)}
                         title="Buscar (Ctrl+K)"
                         aria-label="Buscar"
                         style={{
-                            marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, height: 34, padding: '0 12px',
+                            marginLeft: acoesTopo ? 8 : 'auto', display: 'flex', alignItems: 'center', gap: 8, height: 34, padding: '0 12px',
                             border: '1px solid var(--border)', background: 'var(--bg-card)', color: 'var(--text-secondary)',
                             borderRadius: 8, fontSize: 13, cursor: 'pointer', flexShrink: 0,
                         }}
