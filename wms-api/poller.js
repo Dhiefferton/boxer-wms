@@ -974,6 +974,7 @@ async function executarCiclo() {
 
         // Lojinha/Suporte: reenvia ao Boxer Operações o aviso de separação concluída que falhou (nunca lança).
         await require('./lib/operacoes-lojinha').reenviarPendentes();
+        await require('./lib/operacoes-entrega').reenviarPendentes();
 
         // Roda sempre - mesmo quando pickingOrders veio vazio, já que
         // uma resposta vazia do ZenERP é tão confiável quanto uma

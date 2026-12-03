@@ -41,8 +41,9 @@ const router = express.Router();
 
 const FATURADOS_DESDE = /^\d{4}-\d{2}-\d{2}$/.test(process.env.ENVIOS_FATURADOS_DESDE || '') ? process.env.ENVIOS_FATURADOS_DESDE : '2026-12-01';
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
-// Transportadoras que não entram em envio (trecho do nome, sem acento). Padrão: Correio e Próprio nominal.
-const TRANSPORTADORAS_FORA = String(process.env.ENVIOS_TRANSPORTADORAS_FORA || 'correio,proprio nominal')
+// Transportadoras que não entram em envio (trecho do nome, sem acento). Padrão: Correio.
+// 03/12/2026: Próprio nominal (cliente que retira) passou a entrar em envio - a saída conclui os cards no Operações.
+const TRANSPORTADORAS_FORA = String(process.env.ENVIOS_TRANSPORTADORAS_FORA || 'correio')
     .split(',').map(semAcento).filter(Boolean);
 const foraDoEnvio = (nome) => { const n = semAcento(nome); return !!n && TRANSPORTADORAS_FORA.some((t) => n.includes(t)); };
 const MARKETPLACE = /mercado ?livre|shopee|magalu|amazon|americanas/i;
@@ -670,7 +671,11 @@ router.post('/:id(\\d+)/saida', async (req, res) => {
              quem(req), conferidos < total]
         );
         if (!rowCount) return res.status(400).json({ erro: 'Envio não está aberto.' });
-        res.json(await detalhar(id));
+        const detalhe = await detalhar(id);
+        // Cliente que retira (Próprio nominal): conclui os cards no Operações pela NF (03/12/2026)
+        let entrega = null;
+        try { entrega = await require('../lib/operacoes-entrega').avisarEntrega(detalhe); } catch { /* nunca trava a saída */ }
+        res.json({ ...detalhe, entrega_operacoes: entrega });
     } catch (erro) {
         console.error('[envios] saida:', erro);
         res.status(500).json({ erro: 'Falha ao registrar a saída.' });
