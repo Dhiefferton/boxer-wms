@@ -177,6 +177,56 @@ async function montarPedidoCompleto(pickingOrder) {
     };
 }
 
+// ------------------------------------------------------------
+// 03/12/2026 (ordem 53095, pedido do Dhiefferton): item que chega do Zen com SKU ainda
+// sem cadastro no WMS nasce "completo" (peça separada por fora). Quando o produto é
+// cadastrado depois, o item continuava completo e ninguém conseguia bipar. A cada ciclo:
+// religa o item ao produto (ordens ainda na separação, sem nada bipado desse item) e, se
+// o produto precisa de bipe no WMS (não é do almoxarifado, ou é PEC/ALM com a função
+// 'separacao_almoxarifado_wms' ligada), zera o item e volta a ordem de 'estoque_alocado'
+// para 'reserva_iniciada'.
+// ------------------------------------------------------------
+async function religarItensSemCadastro() {
+    try {
+        const almoxNoWms = await require('./lib/feature-flags').flagAtiva(pool, 'separacao_almoxarifado_wms', {}).catch(() => false);
+        const { rows } = await pool.query(
+            `SELECT ip.id AS item_id, ip.pedido_id, p.numero_erp, p.etapa_separacao, pr.id AS produto_id, pr.sku,
+                    COALESCE(pr.separado_pelo_almoxarifado, false) AS almox, COALESCE(to_jsonb(pr) ->> 'deposito', '') AS deposito
+               FROM itens_pedido ip
+               JOIN pedidos p ON p.id = ip.pedido_id
+               JOIN produtos pr ON pr.sku = ip.sku_zenerp AND pr.ativo
+              WHERE ip.produto_id IS NULL AND ip.sku_zenerp IS NOT NULL
+                AND p.etapa_separacao IN ('pendente', 'reserva_iniciada', 'estoque_alocado')
+                AND p.criado_em >= now() - interval '30 days'
+              LIMIT 50`);
+        for (const r of rows) {
+            const precisaBipar = !r.almox || (almoxNoWms && ['PEC', 'ALM'].includes(r.deposito));
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                const up = await client.query(
+                    `UPDATE itens_pedido SET produto_id = $2,
+                            quantidade_separada = CASE WHEN $3 THEN 0 ELSE quantidade_separada END,
+                            status = CASE WHEN $3 THEN 'pendente' ELSE status END
+                      WHERE id = $1 AND produto_id IS NULL`, [r.item_id, r.produto_id, precisaBipar]);
+                if (up.rowCount && precisaBipar) {
+                    await client.query(
+                        `UPDATE pedidos SET etapa_separacao = 'reserva_iniciada' WHERE id = $1 AND etapa_separacao = 'estoque_alocado'`, [r.pedido_id]);
+                }
+                await client.query('COMMIT');
+                if (up.rowCount) console.log(`[poller] ordem ${r.numero_erp}: item ${r.sku} religado ao cadastro${precisaBipar ? ' e voltou a pedir bipe' : ''}`);
+            } catch (e) {
+                await client.query('ROLLBACK').catch(() => {});
+                console.warn(`[poller] religar item ${r.sku} da ordem ${r.numero_erp}:`, e.message);
+            } finally {
+                client.release();
+            }
+        }
+    } catch (e) {
+        console.warn('[poller] religarItensSemCadastro:', e.message);
+    }
+}
+
 async function gravarPedido(pedido) {
     const client = await pool.connect();
     try {
@@ -971,6 +1021,9 @@ async function executarCiclo() {
 
         // Ordens iniciadas direto no Zen (reserva STARTED) que o WMS ainda nao tem (nunca lanca erro).
         await importarIniciadasNoZen();
+
+        // Item que chegou sem cadastro no WMS e o produto foi cadastrado depois: religa e volta a pedir bipe (nunca lança).
+        await religarItensSemCadastro();
 
         // Lojinha/Suporte: reenvia ao Boxer Operações o aviso de separação concluída que falhou (nunca lança).
         await require('./lib/operacoes-lojinha').reenviarPendentes();
