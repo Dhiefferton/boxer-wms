@@ -84,7 +84,9 @@ function garantirTipoSku() {
     if (!tipoSkuOk) {
         tipoSkuOk = pool.query(`
             ALTER TABLE contagens_inventario DROP CONSTRAINT IF EXISTS contagens_inventario_tipo_check;
-            ALTER TABLE contagens_inventario ADD CONSTRAINT contagens_inventario_tipo_check CHECK (tipo IN ('ciclico', 'geral', 'sku'));
+            ALTER TABLE contagens_inventario ADD CONSTRAINT contagens_inventario_tipo_check CHECK (tipo IN ('ciclico', 'geral', 'sku', 'aleatorio'));
+            -- 03/12/2026: contagem também do picking (andar 1 / unidades_picking), não só do vertical
+            ALTER TABLE contagens_inventario ADD COLUMN IF NOT EXISTS local TEXT NOT NULL DEFAULT 'vertical';
         `).catch((erro) => { tipoSkuOk = null; throw erro; });
     }
     return tipoSkuOk;
@@ -104,26 +106,9 @@ router.post('/gerar-sku', async (req, res) => {
         const { rows: produtos } = await pool.query(`SELECT id, sku FROM produtos WHERE UPPER(sku) = ANY($1::text[])`, [skus]);
         const achados = new Set(produtos.map((p) => String(p.sku).toUpperCase()));
         const naoEncontrados = skus.filter((s) => !achados.has(s));
-        const { rows } = await pool.query(
-            `SELECT pv.produto_id, pv.endereco_id, pv.quantidade AS saldo_esperado, p.sku
-             FROM pallets_vertical pv JOIN produtos p ON p.id = pv.produto_id
-             WHERE pv.produto_id = ANY($1::uuid[]) AND pv.quantidade > 0 AND pv.area_atual = 'vertical'
-               AND NOT EXISTS (
-                   SELECT 1 FROM contagens_inventario ci
-                   WHERE ci.endereco_id = pv.endereco_id AND ci.produto_id = pv.produto_id
-                     AND ci.status IN ('pendente', 'aguardando_segunda')
-               )`,
-            [produtos.map((p) => p.id)]
-        );
-        const criadas = [];
-        for (const item of rows) {
-            const inserida = await pool.query(
-                `INSERT INTO contagens_inventario (tipo, produto_id, endereco_id, saldo_esperado, numero_contagem, status)
-                 VALUES ('sku', $1, $2, $3, 1, 'pendente') RETURNING id`,
-                [item.produto_id, item.endereco_id, item.saldo_esperado]
-            );
-            criadas.push(inserida.rows[0].id);
-        }
+        const rows = (await posicoesParaContar(produtos.map((p) => p.id)))
+            .map((r) => ({ ...r, sku: produtos.find((p) => String(p.id) === String(r.produto_id))?.sku }));
+        const criadas = await criarContagens('sku', rows);
         const comPosicao = new Set(rows.map((r) => String(r.sku).toUpperCase()));
         const semPosicao = [...achados].filter((s) => !comPosicao.has(s));
         res.json({ criadas: criadas.length, ids: criadas, naoEncontrados, semPosicao });
@@ -133,31 +118,77 @@ router.post('/gerar-sku', async (req, res) => {
     }
 });
 
-// POST /inventario/gerar-geral
-// Cria contagem para TODAS as posições ocupadas do vertical.
+// ------------------------------------------------------------
+// NOVO INVENTÁRIO (03/12/2026, pedido do Dhiefferton): o inventário passa a contar
+// também o PICKING (unidades_picking), não só o vertical. Duas opções na tela:
+//   - estoque todo (geral): todas as posições com saldo, vertical + picking;
+//   - item aleatório: o sistema sorteia produto(s) com saldo e gera todas as posições dele(s).
+// (Por SKU continua, também com o picking.) Posição que já tem contagem em aberto fica de fora.
+// ------------------------------------------------------------
+async function posicoesParaContar(produtoIds = null) {
+    const filtro = produtoIds ? 'AND x.produto_id = ANY($1::uuid[])' : '';
+    const { rows } = await pool.query(
+        `SELECT x.* FROM (
+             SELECT 'vertical' AS local, pv.produto_id, pv.endereco_id, pv.quantidade AS saldo_esperado
+               FROM pallets_vertical pv WHERE pv.quantidade > 0 AND pv.area_atual = 'vertical' AND pv.endereco_id IS NOT NULL
+             UNION ALL
+             SELECT 'picking', up.produto_id, up.endereco_id, up.quantidade
+               FROM unidades_picking up WHERE up.quantidade > 0 AND up.endereco_id IS NOT NULL
+         ) x
+         WHERE NOT EXISTS (
+             SELECT 1 FROM contagens_inventario ci
+              WHERE ci.endereco_id = x.endereco_id AND ci.produto_id = x.produto_id
+                AND ci.status IN ('pendente', 'aguardando_segunda'))
+           ${filtro}`,
+        produtoIds ? [produtoIds] : []);
+    return rows;
+}
+
+async function criarContagens(tipo, posicoes) {
+    await garantirTipoSku();
+    if (!posicoes.length) return [];
+    const { rows } = await pool.query(
+        `INSERT INTO contagens_inventario (tipo, produto_id, endereco_id, saldo_esperado, numero_contagem, status, local)
+         SELECT $1, x.produto_id, x.endereco_id, x.saldo_esperado, 1, 'pendente', x.local
+           FROM jsonb_to_recordset($2::jsonb) AS x(produto_id uuid, endereco_id uuid, saldo_esperado numeric, local text)
+         RETURNING id`,
+        [tipo, JSON.stringify(posicoes)]);
+    return rows.map((r) => r.id);
+}
+
+// POST /inventario/gerar-geral - estoque todo (vertical + picking)
 router.post('/gerar-geral', async (req, res) => {
     try {
-        const { rows } = await pool.query(
-            `SELECT produto_id, endereco_id, quantidade AS saldo_esperado
-             FROM pallets_vertical WHERE quantidade > 0 AND area_atual = 'vertical'`
-        );
-
-        const criadas = [];
-        for (const item of rows) {
-            const inserida = await pool.query(
-                `INSERT INTO contagens_inventario
-                    (tipo, produto_id, endereco_id, saldo_esperado, numero_contagem, status)
-                 VALUES ('geral', $1, $2, $3, 1, 'pendente')
-                 RETURNING id`,
-                [item.produto_id, item.endereco_id, item.saldo_esperado]
-            );
-            criadas.push(inserida.rows[0].id);
-        }
-
-        res.json({ criadas: criadas.length, ids: criadas });
+        await garantirTipoSku();
+        const posicoes = await posicoesParaContar();
+        const ids = await criarContagens('geral', posicoes);
+        res.json({ criadas: ids.length, ids,
+            vertical: posicoes.filter((p) => p.local === 'vertical').length,
+            picking: posicoes.filter((p) => p.local === 'picking').length });
     } catch (erro) {
         console.error(erro);
         res.status(500).json({ erro: 'Falha ao gerar inventário geral' });
+    }
+});
+
+// POST /inventario/gerar-aleatorio { quantidade } - o sistema sorteia produto(s) com saldo
+router.post('/gerar-aleatorio', async (req, res) => {
+    const quantidade = Math.min(Math.max(parseInt(req.body?.quantidade, 10) || 1, 1), 50);
+    try {
+        await garantirTipoSku();
+        const disponiveis = await posicoesParaContar();
+        const produtos = [...new Set(disponiveis.map((p) => String(p.produto_id)))];
+        for (let i = produtos.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [produtos[i], produtos[k]] = [produtos[k], produtos[i]]; }
+        const escolhidos = new Set(produtos.slice(0, quantidade));
+        const posicoes = disponiveis.filter((p) => escolhidos.has(String(p.produto_id)));
+        const ids = await criarContagens('aleatorio', posicoes);
+        const { rows: itens } = escolhidos.size
+            ? await pool.query(`SELECT sku, descricao FROM produtos WHERE id = ANY($1::uuid[]) ORDER BY sku`, [[...escolhidos]])
+            : { rows: [] };
+        res.json({ criadas: ids.length, ids, itens });
+    } catch (erro) {
+        console.error(erro);
+        res.status(500).json({ erro: 'Falha ao gerar inventário aleatório' });
     }
 });
 
@@ -172,6 +203,7 @@ router.get('/tarefas', async (req, res) => {
         const { rows } = await pool.query(
             `
             SELECT ci.id, ci.tipo, ci.numero_contagem, ci.criado_em,
+                   COALESCE(to_jsonb(ci) ->> 'local', 'vertical') AS local,
                    p.sku, p.descricao,
                    e.codigo AS endereco
             FROM contagens_inventario ci
@@ -236,10 +268,10 @@ router.post('/tarefas/:id/confirmar', async (req, res) => {
             );
             const segunda = await client.query(
                 `INSERT INTO contagens_inventario
-                    (tipo, produto_id, endereco_id, saldo_esperado, numero_contagem, contagem_pai_id, status)
-                 VALUES ($1, $2, $3, $4, 2, $5, 'pendente')
+                    (tipo, produto_id, endereco_id, saldo_esperado, numero_contagem, contagem_pai_id, status, local)
+                 VALUES ($1, $2, $3, $4, 2, $5, 'pendente', COALESCE($6, 'vertical'))
                  RETURNING id`,
-                [atual.tipo, atual.produto_id, atual.endereco_id, atual.saldo_esperado, atual.id]
+                [atual.tipo, atual.produto_id, atual.endereco_id, atual.saldo_esperado, atual.id, atual.local || null]
             );
             await client.query('COMMIT');
             return res.json({ status: 'aguardando_segunda', segundaContagemId: segunda.rows[0].id });
@@ -266,7 +298,7 @@ router.post('/tarefas/:id/confirmar', async (req, res) => {
                 produtoId: atual.produto_id,
                 tipo: 'ajuste_inventario',
                 quantidade: quantidadeContada,
-                origemTipo: 'vertical',
+                origemTipo: atual.local === 'picking' ? 'flutuante' : 'vertical',
                 origemId: atual.endereco_id,
                 operador,
             });
@@ -321,7 +353,8 @@ router.get('/acompanhamento', async (req, res) => {
                     filha.status AS status_segunda, filha.quantidade_contada AS segunda,
                     filha.operador AS operador_segunda, filha.concluido_em AS em_segunda,
                     ap.quantidade_aprovada, ap.supervisor, ap.criado_em AS aprovado_em,
-                    p.sku, p.descricao, e.codigo AS endereco, pai.criado_em
+                    p.sku, p.descricao, e.codigo AS endereco, pai.criado_em,
+                    COALESCE(to_jsonb(pai) ->> 'local', 'vertical') AS local
              FROM contagens_inventario pai
              JOIN produtos p ON p.id = pai.produto_id
              LEFT JOIN enderecos e ON e.id = pai.endereco_id
@@ -492,7 +525,7 @@ router.post('/divergencias/:contagemId/aprovar', async (req, res) => {
             produtoId: filha.produto_id,
             tipo: 'ajuste_inventario',
             quantidade: quantidadeAprovada,
-            origemTipo: 'vertical',
+            origemTipo: filha.local === 'picking' ? 'flutuante' : 'vertical',
             origemId: filha.endereco_id,
             operador: supervisor,
         });
@@ -516,6 +549,14 @@ router.post('/divergencias/:contagemId/aprovar', async (req, res) => {
 // vertical no endereço contado). Função interna, não é rota.
 // ------------------------------------------------------------
 async function aplicarAjusteEstoque(client, contagem, quantidadeFinal) {
+    // Picking (03/12/2026): o saldo fica em unidades_picking
+    if (contagem.local === 'picking') {
+        await client.query(
+            `UPDATE unidades_picking SET quantidade = $3, atualizado_em = now()
+             WHERE endereco_id = $1 AND produto_id = $2`,
+            [contagem.endereco_id, contagem.produto_id, quantidadeFinal]);
+        return;
+    }
     await client.query(
         `UPDATE pallets_vertical
          SET quantidade = $2

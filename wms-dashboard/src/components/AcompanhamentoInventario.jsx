@@ -54,7 +54,7 @@ export default function AcompanhamentoInventario() {
     // Excluir inventário em andamento (só quem tem a permissão 'inventario.excluir' - admin por padrão)
     async function excluirRodada() {
         const ajustes = (r.ajustado || 0) + (r.aprovado || 0);
-        const nome = `${dataBr(dados.rodada.dia)} · ${dados.rodada.tipo === 'geral' ? 'Geral' : dados.rodada.tipo === 'sku' ? 'Por SKU' : 'Cíclico'}`;
+        const nome = `${dataBr(dados.rodada.dia)} · ${dados.rodada.tipo === 'geral' ? 'Estoque todo' : dados.rodada.tipo === 'sku' ? 'Por SKU' : dados.rodada.tipo === 'aleatorio' ? 'Item aleatório' : 'Cíclico'}`;
         const aviso = `Excluir o inventário ${nome} (${r.total} posições, ${r.contadas} já contadas)?\n\n`
             + 'As tarefas somem do coletor e as contagens feitas nesta rodada são apagadas. Não dá para desfazer.'
             + (ajustes > 0 ? `\n\nAtenção: ${ajustes} ajuste(s) de estoque já aplicados por esta rodada NÃO serão desfeitos.` : '');
@@ -127,7 +127,7 @@ export default function AcompanhamentoInventario() {
                 <select value={rodada} onChange={(e) => { setRodada(e.target.value); setFiltro(''); }} style={{ width: 'auto' }}>
                     {dados.rodadas.map((x) => (
                         <option key={`${x.dia}|${x.tipo}`} value={`${x.dia}|${x.tipo}`}>
-                            {dataBr(x.dia)} · {x.tipo === 'geral' ? 'Geral' : x.tipo === 'sku' ? 'Por SKU' : 'Cíclico'} ({x.posicoes} posições)
+                            {dataBr(x.dia)} · {x.tipo === 'geral' ? 'Estoque todo' : x.tipo === 'sku' ? 'Por SKU' : x.tipo === 'aleatorio' ? 'Item aleatório' : 'Cíclico'} ({x.posicoes} posições)
                         </option>
                     ))}
                 </select>
@@ -246,7 +246,7 @@ export default function AcompanhamentoInventario() {
                             ));
                             return (
                                 <tr key={i.id} style={{ borderTop: '1px solid var(--border)' }}>
-                                    <td style={{ padding: '6px 8px', fontWeight: 600, whiteSpace: 'nowrap' }}>{i.endereco || '—'}</td>
+                                    <td style={{ padding: '6px 8px', fontWeight: 600, whiteSpace: 'nowrap' }}>{i.endereco || '—'}{i.local === 'picking' && <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 6, color: 'var(--text-secondary)' }}>picking</span>}</td>
                                     <td style={{ padding: '6px 8px' }}>{i.sku} · {i.descricao}</td>
                                     <td style={{ padding: '6px 8px', textAlign: 'right' }}>{i.saldo_esperado}</td>
                                     <td style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>{contagem(i.primeira, i.operador_primeira, i.em_primeira)}</td>

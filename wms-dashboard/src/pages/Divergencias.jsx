@@ -13,7 +13,8 @@ export default function Divergencias() {
     const [valorAprovado, setValorAprovado] = useState('');
     const [observacao, setObservacao] = useState('');
     const [mensagem, setMensagem] = useState(null);
-    const [quantidadeCiclico, setQuantidadeCiclico] = useState(10);
+    const [novoAberto, setNovoAberto] = useState(false); // pop-up "Novo inventário"
+    const [qtdAleatorio, setQtdAleatorio] = useState(1);
     const [gerando, setGerando] = useState(null);
     const [skusInventario, setSkusInventario] = useState('');
     const [versaoAcomp, setVersaoAcomp] = useState(0); // gerou rodada nova: o acompanhamento abre nela
@@ -24,12 +25,15 @@ export default function Divergencias() {
 
     useEffect(carregar, []);
 
-    async function gerarCiclico() {
-        setGerando('ciclico');
+    async function gerarAleatorio() {
+        setGerando('aleatorio');
         setMensagem(null);
         try {
-            const resposta = await api.post('/inventario/gerar-ciclico', { quantidade: Number(quantidadeCiclico) });
-            setMensagem(`${resposta.criadas} tarefa(s) de contagem cíclica gerada(s).`); setVersaoAcomp((v) => v + 1);
+            const r = await api.post('/inventario/gerar-aleatorio', { quantidade: Number(qtdAleatorio) || 1 });
+            const itens = (r.itens || []).map((x) => `${x.sku} - ${x.descricao}`).join(' · ');
+            setMensagem(r.criadas ? `Item sorteado: ${itens} (${r.criadas} posição(ões) para contar).` : 'Nenhum item com saldo disponível para contar.');
+            setVersaoAcomp((v) => v + 1);
+            if (r.criadas) setNovoAberto(false);
         } catch (e) {
             setMensagem(`Erro: ${e.message}`);
         } finally {
@@ -47,7 +51,7 @@ export default function Divergencias() {
             if (r.naoEncontrados?.length) avisos.push(`não encontrados no WMS: ${r.naoEncontrados.join(', ')}`);
             if (r.semPosicao?.length) avisos.push(`sem pallet no vertical (ou já em contagem): ${r.semPosicao.join(', ')}`);
             setMensagem(`${r.criadas} posição(ões) para contar por SKU.${avisos.length ? ` Atenção: ${avisos.join(' · ')}.` : ''}`);
-            if (r.criadas) setSkusInventario('');
+            if (r.criadas) { setSkusInventario(''); setNovoAberto(false); }
             setVersaoAcomp((v) => v + 1);
         } catch (e) {
             setMensagem(`Erro: ${e.message}`);
@@ -57,14 +61,15 @@ export default function Divergencias() {
     }
 
     async function gerarGeral() {
-        if (!confirm('Gerar contagem geral cria uma tarefa pra TODAS as posições ocupadas do vertical. Confirma?')) {
+        if (!confirm('Contar o estoque todo cria uma tarefa para TODAS as posições com saldo (vertical e picking). Confirma?')) {
             return;
         }
         setGerando('geral');
         setMensagem(null);
         try {
             const resposta = await api.post('/inventario/gerar-geral');
-            setMensagem(`${resposta.criadas} tarefa(s) de inventário geral gerada(s).`); setVersaoAcomp((v) => v + 1);
+            setMensagem(`${resposta.criadas} posição(ões) para contar (vertical ${resposta.vertical ?? 0} · picking ${resposta.picking ?? 0}).`); setVersaoAcomp((v) => v + 1);
+            if (resposta.criadas) setNovoAberto(false);
         } catch (e) {
             setMensagem(`Erro: ${e.message}`);
         } finally {
@@ -101,41 +106,61 @@ export default function Divergencias() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16, alignItems: 'start' }}>
                 {!somenteLeitura && (
                     <div className="card">
-                        <p style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>Gerar contagem</p>
+                        <p style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>Inventário</p>
                         <p style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>
-                            Gere as posições a contar; o andamento aparece no acompanhamento acima, em tempo real.
+                            Conta o vertical e o picking. O andamento aparece no acompanhamento acima, em tempo real.
                         </p>
-                        <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: '0 0 4px' }}>Contagem cíclica (posições há mais tempo sem contar)</p>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-                            <input
-                                type="number"
-                                min="1"
-                                value={quantidadeCiclico}
-                                onChange={(e) => setQuantidadeCiclico(e.target.value)}
-                                style={{ width: 90 }}
-                                title="Quantas posições entram nesta rodada"
-                            />
-                            <button disabled={!!gerando} onClick={gerarCiclico} style={{ flex: 1 }}>
-                                {gerando === 'ciclico' ? 'Gerando...' : 'Gerar contagem cíclica'}
-                            </button>
+                        <button onClick={() => { setMensagem(null); setNovoAberto(true); }} style={{ width: '100%' }}>+ Novo inventário</button>
+                        {mensagem && !novoAberto && <p style={{ fontSize: 13, margin: '12px 0 0' }}>{mensagem}</p>}
+                    </div>
+                )}
+
+                {novoAberto && (
+                    <div onClick={() => !gerando && setNovoAberto(false)} style={{
+                        position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,8,59,0.45)',
+                        display: 'flex', justifyContent: 'center', alignItems: 'flex-start', padding: '10vh 12px 0',
+                    }}>
+                        <div role="dialog" aria-label="Novo inventário" className="card" onClick={(e) => e.stopPropagation()}
+                            style={{ width: '100%', maxWidth: 460, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                            <div style={{ display: 'flex', alignItems: 'center' }}>
+                                <p style={{ fontSize: 16, fontWeight: 700, margin: 0, flex: 1 }}>Novo inventário</p>
+                                <button onClick={() => setNovoAberto(false)} disabled={!!gerando} aria-label="Fechar"
+                                    style={{ width: 'auto', padding: '0 10px', background: 'transparent', color: 'var(--text-secondary)' }}>✕</button>
+                            </div>
+
+                            <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12 }}>
+                                <p style={{ fontSize: 14, fontWeight: 700, margin: '0 0 2px' }}>Contar o estoque todo</p>
+                                <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>Todas as posições com saldo: vertical e picking.</p>
+                                <button disabled={!!gerando} onClick={gerarGeral} style={{ width: '100%' }}>
+                                    {gerando === 'geral' ? 'Gerando...' : 'Gerar inventário do estoque todo'}
+                                </button>
+                            </div>
+
+                            <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 12 }}>
+                                <p style={{ fontSize: 14, fontWeight: 700, margin: '0 0 2px' }}>Item aleatório</p>
+                                <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>O sistema sorteia um item com saldo e gera todas as posições dele (vertical e picking).</p>
+                                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                    <input type="number" min="1" max="50" value={qtdAleatorio} onChange={(e) => setQtdAleatorio(e.target.value)}
+                                        style={{ width: 80 }} title="Quantos itens sortear" />
+                                    <button disabled={!!gerando} onClick={gerarAleatorio} style={{ flex: 1 }}>
+                                        {gerando === 'aleatorio' ? 'Sorteando...' : Number(qtdAleatorio) > 1 ? `Sortear ${qtdAleatorio} itens` : 'Sortear item'}
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: '0 0 4px' }}>Ou escolha o SKU (todas as posições desse produto)</p>
+                                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                    <input value={skusInventario} onChange={(e) => setSkusInventario(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') gerarPorSku(); }}
+                                        placeholder="Ex.: 99085, 7005004" style={{ flex: 1, minWidth: 0 }} />
+                                    <button disabled={!!gerando || !skusInventario.trim()} onClick={gerarPorSku} style={{ width: 'auto', padding: '0 14px' }}>
+                                        {gerando === 'sku' ? 'Gerando...' : 'Gerar'}
+                                    </button>
+                                </div>
+                            </div>
+                            {mensagem && <p style={{ fontSize: 13, margin: 0 }}>{mensagem}</p>}
                         </div>
-                        <p style={{ fontSize: 11, color: 'var(--text-secondary)', margin: '0 0 4px' }}>Por SKU (todas as posições desses produtos)</p>
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-                            <input
-                                value={skusInventario}
-                                onChange={(e) => setSkusInventario(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') gerarPorSku(); }}
-                                placeholder="Ex.: 99085, 7005004"
-                                style={{ flex: 1, minWidth: 0 }}
-                            />
-                            <button disabled={!!gerando || !skusInventario.trim()} onClick={gerarPorSku} style={{ width: 'auto', padding: '0 14px' }}>
-                                {gerando === 'sku' ? 'Gerando...' : 'Gerar por SKU'}
-                            </button>
-                        </div>
-                        <button disabled={!!gerando} onClick={gerarGeral} style={{ width: '100%' }}>
-                            {gerando === 'geral' ? 'Gerando...' : 'Gerar inventário geral (todas as posições)'}
-                        </button>
-                        {mensagem && <p style={{ fontSize: 13, margin: '12px 0 0' }}>{mensagem}</p>}
                     </div>
                 )}
 

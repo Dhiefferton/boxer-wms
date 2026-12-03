@@ -132,7 +132,9 @@ if (require.main === module) {
     app.listen(PORT, () => {
         console.log(`WMS API rodando na porta ${PORT}`);
         iniciarPollingZenErp();
-        iniciarAgendaInventario();
+        // 03/12/2026: contagem cíclica saiu (pedido do Dhiefferton). A rodada automática do
+        // começo do mês só volta com INVENTARIO_CICLICO_AUTOMATICO=1.
+        if (process.env.INVENTARIO_CICLICO_AUTOMATICO === '1') iniciarAgendaInventario();
     });
 }
 
