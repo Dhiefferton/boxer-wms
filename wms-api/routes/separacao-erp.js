@@ -250,6 +250,24 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
         validos.push(r);
     }
 
+    // 1.4) endereço SEMPRE do cadastro atual do produto (03/12/2026, pedido do Dhiefferton): a linha
+    // pendente guardava o endereço do momento do bipe; se o cadastro do produto mudava depois, a
+    // alocação ficava presa procurando o endereço antigo ("sem saldo livre no endereço PE... do Zen").
+    // Só para alocação por endereço (almoxarifado); origem por depósito (MAQ etc.) fica como está.
+    const enderecoAtual = new Map();
+    for (const r of validos) {
+        if (!r.produto_id || !/^address\.code==/.test(String(r.filtro || ''))) continue;
+        if (!enderecoAtual.has(String(r.produto_id))) {
+            enderecoAtual.set(String(r.produto_id), await origemAlmoxarifado(r.produto_id).catch(() => null));
+        }
+        const atual = enderecoAtual.get(String(r.produto_id));
+        if (atual?.filtro && atual.filtro !== r.filtro) {
+            console.log(`[almox-zen] pedido ${pedido.numero_erp} ${r.sku}: endereço mudou no cadastro ${r.rotulo} -> ${atual.rotulo}`);
+            r.filtro = atual.filtro; r.rotulo = atual.rotulo;
+            await pool.query(`UPDATE alocacoes_zen_pendentes SET filtro = $2, rotulo = $3 WHERE id = $1`, [r.id, atual.filtro, atual.rotulo]);
+        }
+    }
+
     // 1.5) peças do almoxarifado sem serial (por quantidade) têm caminho próprio
     const porQuantidade = validos.filter((r) => r.por_quantidade);
     const itensFeitos = new Set();
