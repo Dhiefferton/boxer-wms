@@ -42,6 +42,11 @@ const PULMAO_TESTE_LABEL = 'Pulmão Teste';
 //
 // 2. Consolidacao: dentre os andares seguros, prioriza um endereco
 //    na MESMA RUA onde esse produto ja tem outro pallet guardado.
+// 3. Vertical (03/12/2026, pedido do Dhiefferton): o produto sobe pelo
+//    PREDIO, nao se espalha pelo andar. Dentro da rua, primeiro o predio
+//    que ja tem o produto; depois rua -> predio -> andar mais baixo. Assim
+//    enche os andares 2, 3, 4, 5 da mesma coluna antes de ir ao predio
+//    do lado (antes: andar 2 de todos os predios, depois andar 3...).
 //
 // Se o produto ainda nao tem dimensao/peso completos cadastrados,
 // cai no comportamento antigo (primeiro endereco livre, sem
@@ -111,8 +116,12 @@ async function escolherEnderecoAutomatico(client, {
              JOIN enderecos e2 ON e2.id = pv.endereco_id
              WHERE pv.produto_id = $1 AND pv.quantidade > 0 AND e2.rua = e.rua
            )) DESC,
-           e.andar ASC,
-           e.rua, e.predio, e.codigo
+           (EXISTS (
+             SELECT 1 FROM pallets_vertical pv
+             JOIN enderecos e3 ON e3.id = pv.endereco_id
+             WHERE pv.produto_id = $1 AND pv.quantidade > 0 AND e3.rua = e.rua AND e3.predio = e.predio
+           )) DESC,
+           e.rua, e.predio, e.andar ASC, e.codigo
          LIMIT 1
          FOR UPDATE SKIP LOCKED`,
         params
@@ -128,8 +137,12 @@ async function escolherEnderecoAutomatico(client, {
                  JOIN enderecos e2 ON e2.id = pv.endereco_id
                  WHERE pv.produto_id = $1 AND pv.quantidade > 0 AND e2.rua = e.rua
                )) DESC,
-               e.andar ASC,
-               e.rua, e.predio, e.codigo
+               (EXISTS (
+                 SELECT 1 FROM pallets_vertical pv
+                 JOIN enderecos e3 ON e3.id = pv.endereco_id
+                 WHERE pv.produto_id = $1 AND pv.quantidade > 0 AND e3.rua = e.rua AND e3.predio = e.predio
+               )) DESC,
+               e.rua, e.predio, e.andar ASC, e.codigo
              LIMIT 1
              FOR UPDATE SKIP LOCKED`,
             [produtoId]
