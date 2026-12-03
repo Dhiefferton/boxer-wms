@@ -460,12 +460,14 @@ await chamada();
 return;
 } catch (erroChamada) {
 const statusAceitos = Array.isArray(statusEsperado) ? statusEsperado : [statusEsperado];
+// statusEsperado pode ser uma função (status) => boolean (03/12/2026)
+const aceita = typeof statusEsperado === 'function' ? statusEsperado : (st) => statusAceitos.includes(st);
 for (let tentativa = 0; tentativa < 3; tentativa++) {
 if (tentativa > 0) {
 await aguardar(2000);
 }
 const statusReal = await conferirStatus().catch(() => null);
-if (statusAceitos.includes(statusReal)) {
+if (aceita(statusReal)) {
 return;
 }
 }
@@ -2011,10 +2013,12 @@ if (pedido.fluxo === 'so_reserva') {
 return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: romaneio e nota não são feitos pelo WMS.' });
 }
 
+// 03/12/2026 (ordem 52770): romaneio que já passou de EMBALADO no Zen (faturado/expedido,
+// feito por fora) também conta como finalizado - antes só 'PACKED' e a ordem ficava presa.
 await chamarComVerificacao(
 () => zenErpPost(`/material/outgoingListOpPacked/${pedido.outgoing_list_id}`, {}),
 () => zenErpGet(`/material/outgoingList/${pedido.outgoing_list_id}`).then((r) => r.data?.status),
-'PACKED'
+(st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'PICKED', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
 );
 
 await pool.query(`UPDATE pedidos SET etapa_separacao = 'romaneio_finalizado' WHERE id = $1`, [pedido.id]);
