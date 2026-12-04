@@ -32,6 +32,7 @@ const almoxVerticalRouter = require('./routes/almox-vertical');
 const devolucaoEstoqueRouter = require('./routes/devolucao-estoque');
 const frotasNotaRouter = require('./routes/frotas-nota');
 const planilhasRouter = require('./routes/planilhas');
+const operacoesUsuariosRouter = require('./routes/operacoes-usuarios');
 const acessosRouter = require('./routes/acessos');
 const rotulosStatusRouter = require('./routes/rotulos-status');
 const ordensProducaoRouter = require('./routes/ordens-producao');
@@ -67,6 +68,8 @@ app.use('/erp', erpCronRouter);
 app.use('/frotas', frotasNotaRouter);
 // /planilhas: chamado pelo Boxer Operações (planilhas do Excel), segredo FROTAS_API_SECRET checado na rota.
 app.use('/planilhas', planilhasRouter);
+// /operacoes: perfil do WMS escolhido no Admin do Boxer Operações (WMS dentro do Operações), segredo FROTAS_API_SECRET na rota.
+app.use('/operacoes', operacoesUsuariosRouter);
 
 // Controle de acesso por permissões (lib/permissoes.js): gate global na
 // frente de todos os módulos abaixo. Modo 'legado' = não faz nada; 'sombra'
