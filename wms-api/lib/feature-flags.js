@@ -171,6 +171,13 @@ const FLAGS = [
         risco: 'alto',
     },
     {
+        chave: 'almox_zen_endereco',
+        nome: 'Almoxarifado: trocar o endereço no ZenERP ao guardar',
+        descricao: 'Ligado: depois da conferência, ao guardar a peça do almoxarifado, o WMS tira a quantidade do endereço RECEBIMENTO no ZenERP e leva para o endereço do cadastro do produto (PE...) quando vai para a caixa bin, ou para PEC quando vai para o vertical. Item dividido vai para os dois endereços. Feito em lote, quando o item termina de ser guardado (e o que falhar é retomado no ciclo automático). Desligado: o Zen não é tocado, como antes.',
+        padrao: true,
+        risco: 'alto',
+    },
+    {
         chave: 'almox_vertical_recebimento',
         nome: 'Almoxarifado vertical: recebimento com etiqueta de lote',
         descricao: 'Ligado: no recebimento de NF, item do almoxarifado SEM serial (produto "separado pelo almoxarifado", depósito PEC) deixa de entrar como "peça (automático)" e aparece com o selo Almoxarifado: o operador informa as caixas e o WMS gera uma etiqueta de lote por caixa (L000001...), que fica aguardando conferência. Vale para NFs abertas no coletor depois de ligar. Desligado: como antes (peça automática).',

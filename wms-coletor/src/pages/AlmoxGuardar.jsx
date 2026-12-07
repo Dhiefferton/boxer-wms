@@ -14,6 +14,13 @@ import BipagemInput from '../components/BipagemInput.jsx';
 // Recebimento por NF (passo 3, abre sozinho depois da conferência).
 // ============================================================
 
+// Resultado da troca de endereço no Zen (RECEBIMENTO -> PE.../PEC), quando o item terminou de ser guardado.
+function textoZen(zen) {
+    if (!zen || zen.desligado) return { ok: null, alerta: null };
+    if (zen.erros && zen.erros.length) return { ok: null, alerta: `Zen: ${zen.erros.map((e) => e.erro).join(' · ')} (o sistema tenta de novo sozinho).` };
+    return { ok: zen.feitos ? ' Endereço trocado no Zen.' : null, alerta: null };
+}
+
 // Guarda UM lote (caixa bin e/ou vertical). onFeito(texto, alerta) quando o lote termina.
 export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar, rotulo }) {
     const [atual, setAtual] = useState(null); // { lote, sugestoes, bin }
@@ -46,9 +53,10 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
         setErro(null);
         try {
             const r = await api.post('/almox-vertical/guardar', { lote: atual.lote.codigo, endereco });
+            const z = textoZen(r.zen);
             onFeito(
-                r.movidoDe ? `${r.lote} mudado de ${r.movidoDe} para ${r.endereco}.` : `${r.lote} guardado em ${r.endereco}.`,
-                r.foraDaSugestao ? 'Posição diferente da sugerida.' : null
+                (r.movidoDe ? `${r.lote} mudado de ${r.movidoDe} para ${r.endereco}.` : `${r.lote} guardado em ${r.endereco}.`) + (z.ok || ''),
+                [r.foraDaSugestao ? 'Posição diferente da sugerida.' : null, z.alerta].filter(Boolean).join(' ') || null
             );
         } catch (e) {
             setErro(e.message);
@@ -67,7 +75,8 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
         try {
             const r = await api.post('/almox-vertical/guardar-bin', { lote: atual.lote.codigo, quantidade: q });
             if (r.esgotado) {
-                onFeito(`${r.lote}: ${q} na caixa bin ${r.etiqueta} (saldo da caixa: ${r.saldoBin}). Lote todo guardado.`, null);
+                const z = textoZen(r.zen);
+                onFeito(`${r.lote}: ${q} na caixa bin ${r.etiqueta} (saldo da caixa: ${r.saldoBin}). Lote todo guardado.${z.ok || ''}`, z.alerta);
             } else {
                 setAviso({
                     texto: `${q} na caixa bin ${r.etiqueta} (saldo da caixa: ${r.saldoBin}).`,

@@ -6,6 +6,22 @@ const express = require('express');
 const pool = require('../db');
 const { garantirAlmoxVertical } = require('../lib/almox-vertical');
 const { garantirEtiquetaMestre, movimentarEtiquetaMestre, codigoMestre } = require('../lib/etiqueta-mestre');
+const { registrarMovimentoZen, processarMovimentosZen } = require('../lib/almox-zen');
+
+// Endereço no Zen (07/12/2026): quando o item da NF não tem mais caixa conferida esperando
+// ser guardada, leva para o Zen (em lote) o que foi guardado - RECEBIMENTO -> PE.../PEC.
+async function fecharItemNoZen(nfItemId, req) {
+    if (!nfItemId) return null;
+    try {
+        const r = await pool.query(
+            `SELECT count(*)::int AS n FROM almox_lotes WHERE nf_item_id = $1 AND status = 'conferido' AND endereco_id IS NULL AND quantidade > 0`, [nfItemId]);
+        if (r.rows[0].n > 0) return null;
+        return await processarMovimentosZen({ nfItemId, orcamentoMs: 9000, req });
+    } catch (e) {
+        console.warn('[almox-zen] fechar item:', e.message);
+        return null;
+    }
+}
 
 const router = express.Router();
 
@@ -436,7 +452,7 @@ router.post('/guardar', async (req, res) => {
     try {
         await client.query('BEGIN');
         const lote = await client.query(
-            `SELECT l.id, l.codigo, l.sku, l.quantidade, l.status, l.endereco_id, e.codigo AS endereco_atual
+            `SELECT l.id, l.codigo, l.sku, l.quantidade, l.status, l.endereco_id, l.nf_item_id, e.codigo AS endereco_atual
                FROM almox_lotes l LEFT JOIN almox_enderecos e ON e.id = l.endereco_id
               WHERE upper(l.codigo) = $1 FOR UPDATE OF l`,
             [codigo]
@@ -468,8 +484,14 @@ router.post('/guardar', async (req, res) => {
              VALUES ($1, $2, $3, $4, $5, $6)`,
             [l.id, l.endereco_id ? 'mover' : 'guardar', l.quantidade, e.id, l.endereco_atual ? `de ${l.endereco_atual}` : null, operador]
         );
+        // primeira vez no vertical (veio da conferência): no Zen vai do RECEBIMENTO para PEC
+        if (!l.endereco_id && l.status === 'conferido') {
+            await registrarMovimentoZen(client, { loteId: l.id, nfItemId: l.nf_item_id, sku: l.sku, destino: 'vertical', quantidade: Number(l.quantidade), operador });
+        }
         await client.query('COMMIT');
+        const zen = !l.endereco_id ? await fecharItemNoZen(l.nf_item_id, req) : null;
         res.json({
+            zen,
             ok: true,
             lote: l.codigo,
             endereco: e.codigo,
@@ -501,7 +523,7 @@ router.post('/guardar-bin', async (req, res) => {
     try {
         await client.query('BEGIN');
         const r = await client.query(
-            `SELECT l.id, l.codigo, l.sku, l.quantidade, l.status, l.produto_id, l.endereco_id, e.codigo AS endereco
+            `SELECT l.id, l.codigo, l.sku, l.quantidade, l.status, l.produto_id, l.endereco_id, l.nf_item_id, e.codigo AS endereco
                FROM almox_lotes l LEFT JOIN almox_enderecos e ON e.id = l.endereco_id
               WHERE upper(l.codigo) = $1 FOR UPDATE OF l`, [codigo]);
         if (r.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ erro: `Lote ${codigo} não encontrado` }); }
@@ -530,9 +552,14 @@ router.post('/guardar-bin', async (req, res) => {
             produtoId, sku: l.sku, delta: quantidade, tipo: 'guardar_bin_almox',
             observacao: `Lote ${l.codigo} guardado direto na caixa bin`, operador, origemTipo: 'almox_lote',
         });
+        // veio da conferência (ainda no RECEBIMENTO do Zen): essa parte vai para o endereço do produto (PE...)
+        if (!l.endereco_id && l.status === 'conferido') {
+            await registrarMovimentoZen(client, { loteId: l.id, nfItemId: l.nf_item_id, sku: l.sku, destino: 'bin', quantidade, operador });
+        }
         await client.query('COMMIT');
         const sugestoes = saldoLote > 0 && !l.endereco_id ? await sugerirPosicoes(l.sku, null) : [];
-        res.json({ ok: true, lote: l.codigo, saldoLote, esgotado: saldoLote === 0, etiqueta: mov.codigo, saldoBin: mov.saldo, endereco: l.endereco || null, sugestoes });
+        const zen = !l.endereco_id && saldoLote === 0 ? await fecharItemNoZen(l.nf_item_id, req) : null;
+        res.json({ zen, ok: true, lote: l.codigo, saldoLote, esgotado: saldoLote === 0, etiqueta: mov.codigo, saldoBin: mov.saldo, endereco: l.endereco || null, sugestoes });
     } catch (e) {
         await client.query('ROLLBACK').catch(() => {});
         console.error(e);

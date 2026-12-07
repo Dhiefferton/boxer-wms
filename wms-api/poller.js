@@ -1029,6 +1029,9 @@ async function executarCiclo() {
         await require('./lib/operacoes-lojinha').reenviarPendentes();
         await require('./lib/operacoes-entrega').reenviarPendentes();
 
+        // Almoxarifado: endereço no Zen do que foi guardado e ficou pendente (RECEBIMENTO -> PE.../PEC). Nunca lança.
+        await require('./lib/almox-zen').processarMovimentosZen({ orcamentoMs: 10000 });
+
         // Roda sempre - mesmo quando pickingOrders veio vazio, já que
         // uma resposta vazia do ZenERP é tão confiável quanto uma
         // resposta com itens (significa "nenhum pedido aberto mesmo").
