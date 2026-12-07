@@ -132,6 +132,17 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
                 </p>
             </div>
 
+            {atual.jaNoVertical && atual.jaNoVertical.length > 0 && (
+                <div className="card" style={{ background: 'var(--warning-bg)' }}>
+                    <p style={{ fontSize: 13, fontWeight: 700, color: 'var(--warning-text)' }}>Esse item já está no vertical:</p>
+                    {atual.jaNoVertical.map((p) => (
+                        <p key={p.codigo} style={{ fontSize: 13, color: 'var(--warning-text)' }}>
+                            <b>{p.codigo}</b> · {p.caixas} caixa(s) · {p.quantidade} peça(s)
+                        </p>
+                    ))}
+                </div>
+            )}
+
             <p style={{ fontSize: 15, fontWeight: 700, textAlign: 'center' }}>Onde vai guardar{atual.lote.endereco ? '' : ' o que tem no lote'}?</p>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <button className={destino === 'bin' ? 'primary' : ''} disabled={gravando} onClick={() => { setDestino('bin'); setErro(null); }}>
@@ -171,6 +182,7 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
 
             {destino === 'vertical' && (
                 <>
+
                     <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         {atual.lote.endereco ? `Hoje em ${atual.lote.endereco}. ` : ''}Bipe a etiqueta da posição onde está guardando (R8 ou R9).
                     </p>

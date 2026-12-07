@@ -475,10 +475,19 @@ router.get('/guardar/:lote', async (req, res) => {
                    FROM produtos p LEFT JOIN etiquetas_mestre em ON em.produto_id = p.id WHERE p.sku = $1`, [l.sku]);
             if (b.rowCount) bin = { etiqueta: b.rows[0].etiqueta || codigoMestre(l.sku), endereco: b.rows[0].endereco || null, saldo: Number(b.rows[0].saldo) };
         } catch (_) { bin = null; }
+        // Onde esse SKU já está no vertical (só informa - o colaborador escolhe a posição, 07/12/2026)
+        const jaNoVertical = (await pool.query(
+            `SELECT e.codigo, count(*)::int AS caixas, sum(l2.quantidade) AS quantidade
+               FROM almox_lotes l2 JOIN almox_enderecos e ON e.id = l2.endereco_id
+              WHERE l2.sku = $1 AND l2.status = 'guardado' AND l2.quantidade > 0 AND l2.id <> $2
+              GROUP BY e.codigo ORDER BY e.codigo`,
+            [l.sku, l.id]
+        )).rows.map((r) => ({ codigo: r.codigo, caixas: r.caixas, quantidade: Number(r.quantidade) }));
         res.json({
             lote: { codigo: l.codigo, sku: l.sku, descricao: l.descricao, quantidade: Number(l.quantidade), dataEntrada: l.data_entrada, endereco: l.endereco },
             sugestoes,
             bin,
+            jaNoVertical,
         });
     } catch (e) {
         console.error(e);
