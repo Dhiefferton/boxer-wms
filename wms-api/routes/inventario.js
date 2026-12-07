@@ -256,6 +256,14 @@ router.post('/tarefas/:id/confirmar', async (req, res) => {
                 `UPDATE contagens_inventario SET status = 'bateu' WHERE id = $1`,
                 [atual.id]
             );
+            // 07/12/2026: se é a 2ª contagem, a 1ª (que ficou 'aguardando_segunda') fecha junto -
+            // antes a posição continuava "Aguardando 2ª contagem" no acompanhamento.
+            if (atual.contagem_pai_id) {
+                await client.query(
+                    `UPDATE contagens_inventario SET status = 'bateu' WHERE id = $1 AND status = 'aguardando_segunda'`,
+                    [atual.contagem_pai_id]
+                );
+            }
             await client.query('COMMIT');
             return res.json({ status: 'bateu' });
         }
@@ -376,6 +384,8 @@ router.get('/acompanhamento', async (req, res) => {
             const st = i.status_segunda && i.status_primeira !== 'bateu' ? i.status_segunda : i.status_primeira;
             if (i.status_primeira === 'pendente') return 'pendente';
             if (i.status_primeira === 'bateu') return 'bateu';
+            if (i.status_segunda === 'bateu') return 'bateu';
+            if (i.status_primeira === 'encerrado' || (i.status_primeira === 'aguardando_segunda' && i.status_segunda === 'encerrado')) return 'encerrado';
             if (i.status_primeira === 'aguardando_segunda') return 'segunda';
             if (st === 'bateu') return 'bateu';
             return ['ajustado', 'escalonado', 'aprovado'].includes(st) ? st : 'segunda';
@@ -390,10 +400,24 @@ router.get('/acompanhamento', async (req, res) => {
             ajustado: conta('ajustado'),
             escalonado: conta('escalonado'),
             aprovado: conta('aprovado'),
+            encerrado: conta('encerrado'),
             ultima: lista.map((i) => i.em_segunda || i.em_primeira).filter(Boolean).sort().pop() || null,
             operadores: [...new Set(lista.flatMap((i) => [i.operador_primeira, i.operador_segunda]).filter(Boolean))],
         };
-        resumo.contadas = resumo.total - resumo.pendente;
+        resumo.contadas = resumo.total - resumo.pendente - lista.filter((i) => i.situacao === 'encerrado' && i.primeira == null).length;
+        // Conclusão da rodada (07/12/2026): Concluído / Concluído com divergência
+        let concl = [];
+        try {
+            await garantirConclusao();
+            ({ rows: concl } = await pool.query(
+                `SELECT dia, tipo, resultado, observacao, usuario, concluido_em FROM inventario_rodadas_conclusao`
+            ));
+        } catch (erroConcl) {
+            console.error('[inventario] conclusão indisponível:', erroConcl.message);
+        }
+        const conclusaoDe = (d, t) => concl.find((c) => c.dia === d && c.tipo === t) || null;
+        rodadas.forEach((x) => { x.conclusao = conclusaoDe(x.dia, x.tipo); });
+        const conclusao = conclusaoDe(rodada.dia, rodada.tipo);
         // Estoque atual do Zen (máquinas) pelo Boxer Operações, por SKU da rodada
         const { estoqueZenMaquinas } = require('../lib/estoque-operacoes');
         const zenEst = await estoqueZenMaquinas();
@@ -404,10 +428,110 @@ router.get('/acompanhamento', async (req, res) => {
             sincronizado_em: zenEst.sincronizado_em,
             porSku: Object.fromEntries(skus.map((k) => [k, k in zenEst.saldos ? zenEst.saldos[k] : null])),
         };
-        res.json({ rodadas, rodada, itens: lista, resumo, zen, agora: new Date().toISOString() });
+        res.json({ rodadas, rodada, itens: lista, resumo, zen, conclusao, agora: new Date().toISOString() });
     } catch (erro) {
         console.error(erro);
         res.status(500).json({ erro: 'Falha ao consultar o acompanhamento do inventário' });
+    }
+});
+
+// Conclusão da rodada (07/12/2026, pedido do Dhiefferton): botões "Concluído" e
+// "Concluído com divergência" no acompanhamento. Tabela própria + status 'encerrado'
+// para as tarefas que ainda estavam abertas (saem do coletor). Só amplia a regra.
+let conclusaoOk = null;
+function garantirConclusao() {
+    if (!conclusaoOk) {
+        conclusaoOk = pool.query(`
+            CREATE TABLE IF NOT EXISTS inventario_rodadas_conclusao (
+                dia          TEXT NOT NULL,
+                tipo         TEXT NOT NULL,
+                resultado    TEXT NOT NULL CHECK (resultado IN ('concluido', 'concluido_divergencia')),
+                observacao   TEXT,
+                resumo       JSONB,
+                usuario      TEXT,
+                concluido_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (dia, tipo)
+            );
+            ALTER TABLE contagens_inventario DROP CONSTRAINT IF EXISTS contagens_inventario_status_check;
+            ALTER TABLE contagens_inventario ADD CONSTRAINT contagens_inventario_status_check CHECK (status IN (
+                'pendente', 'bateu', 'aguardando_segunda', 'ajustado', 'escalonado', 'aprovado', 'encerrado'));
+        `).catch((erro) => { conclusaoOk = null; throw erro; });
+    }
+    return conclusaoOk;
+}
+
+// POST /inventario/concluir-rodada  { dia, tipo, resultado: 'concluido'|'concluido_divergencia', observacao }
+// Fecha o inventário: grava quem concluiu, o resultado e a observação (obrigatória com divergência).
+// Posição ainda não contada / esperando 2ª contagem vira 'encerrado' (sai do coletor).
+// Não mexe em estoque: o que já foi ajustado continua, o que não foi não é ajustado.
+router.post('/concluir-rodada', async (req, res) => {
+    const dia = String(req.body?.dia || '');
+    const tipo = String(req.body?.tipo || '');
+    const resultado = String(req.body?.resultado || '');
+    const observacao = String(req.body?.observacao || '').trim() || null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dia) || !tipo) return res.status(400).json({ erro: 'Informe a rodada (dia e tipo)' });
+    if (!['concluido', 'concluido_divergencia'].includes(resultado)) return res.status(400).json({ erro: 'Resultado inválido' });
+    if (resultado === 'concluido_divergencia' && !observacao) return res.status(400).json({ erro: 'Descreva a divergência na observação' });
+    try { await garantirConclusao(); } catch (erro) { console.error(erro); return res.status(500).json({ erro: 'Falha ao preparar a conclusão do inventário' }); }
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const { rows: pais } = await client.query(
+            `SELECT id, status FROM contagens_inventario
+              WHERE numero_contagem = 1 AND tipo = $1
+                AND to_char(criado_em AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') = $2
+              FOR UPDATE`,
+            [tipo, dia]
+        );
+        if (pais.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ erro: 'Inventário não encontrado' });
+        }
+        const ja = await client.query(`SELECT 1 FROM inventario_rodadas_conclusao WHERE dia = $1 AND tipo = $2`, [dia, tipo]);
+        if (ja.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ erro: 'Esse inventário já foi concluído' });
+        }
+        const idsPais = pais.map((p) => p.id);
+        // 1ª contagem esperando a 2ª, mas a 2ª já bateu com o sistema -> fecha como 'bateu'
+        await client.query(
+            `UPDATE contagens_inventario pai SET status = 'bateu'
+              WHERE pai.id = ANY($1::uuid[]) AND pai.status = 'aguardando_segunda'
+                AND EXISTS (SELECT 1 FROM contagens_inventario f WHERE f.contagem_pai_id = pai.id AND f.status = 'bateu')`,
+            [idsPais]
+        );
+        const enc = await client.query(
+            `UPDATE contagens_inventario SET status = 'encerrado', concluido_em = COALESCE(concluido_em, now())
+              WHERE (id = ANY($1::uuid[]) OR contagem_pai_id = ANY($1::uuid[]))
+                AND status IN ('pendente', 'aguardando_segunda')
+              RETURNING id`,
+            [idsPais]
+        );
+        const { rows: [resumo] } = await client.query(
+            `SELECT COUNT(*)::int AS posicoes,
+                    COUNT(*) FILTER (WHERE status = 'bateu')::int AS conferiu,
+                    COUNT(*) FILTER (WHERE status = 'ajustado')::int AS ajustado,
+                    COUNT(*) FILTER (WHERE status = 'escalonado')::int AS divergencia,
+                    COUNT(*) FILTER (WHERE status = 'aprovado')::int AS aprovado,
+                    COUNT(*) FILTER (WHERE status = 'encerrado')::int AS encerrado
+               FROM contagens_inventario WHERE id = ANY($1::uuid[])`,
+            [idsPais]
+        );
+        resumo.tarefas_encerradas = enc.rowCount;
+        await client.query(
+            `INSERT INTO inventario_rodadas_conclusao (dia, tipo, resultado, observacao, resumo, usuario)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+            [dia, tipo, resultado, observacao, JSON.stringify(resumo), req.usuario?.nome || null]
+        );
+        await client.query('COMMIT');
+        console.log(`[inventario] rodada ${dia}|${tipo} ${resultado} por ${req.usuario?.nome || '?'}: ${JSON.stringify(resumo)}`);
+        res.json({ ok: true, resultado, resumo });
+    } catch (erro) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.error(erro);
+        res.status(500).json({ erro: 'Falha ao concluir o inventário' });
+    } finally {
+        client.release();
     }
 });
 

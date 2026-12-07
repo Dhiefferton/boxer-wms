@@ -1,7 +1,7 @@
 // Acompanhamento em tempo real do inventário (painel): cada posição da rodada com a
 // 1ª e a 2ª contagem, quem contou e a situação. Atualiza sozinho a cada 5 s.
 import { useEffect, useRef, useState } from 'react';
-import { RotateCw, Trash2 } from 'lucide-react';
+import { RotateCw, Trash2, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { api } from '../api';
 
@@ -12,6 +12,7 @@ const SITUACOES = {
     ajustado: { rotulo: 'Ajustado (2 contagens iguais)', cls: 'accent' },
     escalonado: { rotulo: 'Divergência — aprovar', cls: 'danger' },
     aprovado: { rotulo: 'Aprovado pelo supervisor', cls: 'accent' },
+    encerrado: { rotulo: 'Encerrado sem contagem final', cls: 'neutro' },
 };
 const hora = (iso) => (iso ? new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '');
 const dataBr = (dia) => dia.split('-').reverse().join('/');
@@ -24,8 +25,12 @@ export default function AcompanhamentoInventario() {
     const [aoVivo, setAoVivo] = useState(true);
     const [erro, setErro] = useState(null);
     const [excluindo, setExcluindo] = useState(false);
+    const [concluindo, setConcluindo] = useState(null); // null | 'concluido' | 'concluido_divergencia'
+    const [obs, setObs] = useState('');
+    const [salvando, setSalvando] = useState(false);
     const { pode } = useAuth();
     const podeExcluir = pode('inventario.excluir');
+    const podeConcluir = pode('inventario.concluir');
     const rodadaRef = useRef('');
     rodadaRef.current = rodada;
 
@@ -69,6 +74,23 @@ export default function AcompanhamentoInventario() {
             window.alert(e.message);
         } finally {
             setExcluindo(false);
+        }
+    }
+    // Concluir o inventário (07/12/2026): "Concluído" ou "Concluído com divergência" (com observação)
+    const abertas = (r.pendente || 0) + (r.segunda || 0);
+    const conclusao = dados.conclusao;
+    async function concluir() {
+        if (concluindo === 'concluido_divergencia' && !obs.trim()) { window.alert('Descreva a divergência na observação.'); return; }
+        setSalvando(true);
+        try {
+            await api.post('/inventario/concluir-rodada', { dia: dados.rodada.dia, tipo: dados.rodada.tipo, resultado: concluindo, observacao: obs });
+            setConcluindo(null);
+            setObs('');
+            await carregar();
+        } catch (e) {
+            window.alert(e.message);
+        } finally {
+            setSalvando(false);
         }
     }
     // Quantidade contada de cada posição: a final (bateu/ajustado/aprovado) ou a última contagem feita
@@ -127,7 +149,7 @@ export default function AcompanhamentoInventario() {
                 <select value={rodada} onChange={(e) => { setRodada(e.target.value); setFiltro(''); }} style={{ width: 'auto' }}>
                     {dados.rodadas.map((x) => (
                         <option key={`${x.dia}|${x.tipo}`} value={`${x.dia}|${x.tipo}`}>
-                            {dataBr(x.dia)} · {x.tipo === 'geral' ? 'Estoque todo' : x.tipo === 'sku' ? 'Por SKU' : x.tipo === 'aleatorio' ? 'Item aleatório' : 'Cíclico'} ({x.posicoes} posições)
+                            {dataBr(x.dia)} · {x.tipo === 'geral' ? 'Estoque todo' : x.tipo === 'sku' ? 'Por SKU' : x.tipo === 'aleatorio' ? 'Item aleatório' : 'Cíclico'} ({x.posicoes} posições){x.conclusao ? (x.conclusao.resultado === 'concluido' ? ' · Concluído' : ' · Concluído c/ divergência') : ''}
                         </option>
                     ))}
                 </select>
@@ -137,13 +159,57 @@ export default function AcompanhamentoInventario() {
                 <button type="button" className="wms-toolbar-btn" onClick={carregar} title="Atualizar agora" style={{ width: 'auto', padding: '0 10px' }}>
                     <RotateCw size={13} />
                 </button>
-                {podeExcluir && (r.pendente > 0 || r.segunda > 0) && (
+                {podeConcluir && !conclusao && (
+                    <>
+                        <button type="button" className="wms-toolbar-btn" onClick={() => { setConcluindo('concluido'); setObs(''); }} disabled={salvando}
+                            title="Fechar o inventário: tudo certo" style={{ width: 'auto', padding: '0 10px', color: 'var(--success-text)', fontWeight: 600 }}>
+                            <CheckCircle2 size={13} /> Concluído
+                        </button>
+                        <button type="button" className="wms-toolbar-btn" onClick={() => { setConcluindo('concluido_divergencia'); setObs(''); }} disabled={salvando}
+                            title="Fechar o inventário registrando a divergência" style={{ width: 'auto', padding: '0 10px', color: 'var(--warning-text)', fontWeight: 600 }}>
+                            <AlertTriangle size={13} /> Concluído com divergência
+                        </button>
+                    </>
+                )}
+                {podeExcluir && !conclusao && (r.pendente > 0 || r.segunda > 0) && (
                     <button type="button" className="wms-toolbar-btn" onClick={excluirRodada} disabled={excluindo}
                         title="Excluir este inventário em andamento" style={{ width: 'auto', padding: '0 10px', color: 'var(--danger-text, #c0392b)' }}>
                         <Trash2 size={13} /> {excluindo ? 'Excluindo...' : 'Excluir inventário'}
                     </button>
                 )}
             </div>
+
+            {concluindo && !conclusao && (
+                <div style={{ border: `1px solid ${concluindo === 'concluido' ? 'var(--success-text)' : 'var(--warning-text)'}`, background: concluindo === 'concluido' ? 'var(--success-bg)' : 'var(--warning-bg)', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+                    <p style={{ margin: '0 0 6px', fontWeight: 700, fontSize: 13 }}>
+                        {concluindo === 'concluido' ? 'Concluir o inventário' : 'Concluir o inventário com divergência'}
+                    </p>
+                    <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {abertas > 0 ? `${abertas} posição(ões) ainda sem contagem final saem do coletor e ficam como "Encerrado". ` : ''}
+                        {r.escalonado > 0 ? `${r.escalonado} divergência(s) continuam em aprovação. ` : ''}
+                        O estoque não é ajustado por este botão.
+                    </p>
+                    <textarea value={obs} onChange={(e) => setObs(e.target.value)} rows={2}
+                        placeholder={concluindo === 'concluido' ? 'Observação (opcional)' : 'Descreva a divergência (obrigatório) - ex.: Zen 241, contado 245, sobram 4 no WMS'}
+                        style={{ width: '100%', marginBottom: 8 }} />
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                        <button type="button" className="wms-toolbar-btn" onClick={() => setConcluindo(null)} disabled={salvando} style={{ width: 'auto', padding: '0 12px' }}>Cancelar</button>
+                        <button type="button" className="wms-toolbar-btn primary" onClick={concluir} disabled={salvando || (concluindo === 'concluido_divergencia' && !obs.trim())} style={{ width: 'auto', padding: '0 12px' }}>
+                            {salvando ? 'Salvando...' : 'Confirmar'}
+                        </button>
+                    </div>
+                </div>
+            )}
+            {conclusao && (
+                <div style={{ borderRadius: 10, padding: '10px 12px', marginBottom: 12, fontSize: 13,
+                    background: conclusao.resultado === 'concluido' ? 'var(--success-bg)' : 'var(--warning-bg)',
+                    color: conclusao.resultado === 'concluido' ? 'var(--success-text)' : 'var(--warning-text)' }}>
+                    <b>{conclusao.resultado === 'concluido' ? '✓ Concluído' : '⚠ Concluído com divergência'}</b>
+                    {` em ${new Date(conclusao.concluido_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`}
+                    {conclusao.usuario ? ` por ${conclusao.usuario}` : ''}
+                    {conclusao.observacao && <div style={{ marginTop: 4, color: 'var(--text-primary)' }}>{conclusao.observacao}</div>}
+                </div>
+            )}
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
                 <div style={{ flex: 1, height: 10, borderRadius: 6, background: 'var(--neutro-bg)', overflow: 'hidden' }}>
@@ -169,6 +235,7 @@ export default function AcompanhamentoInventario() {
                 {kpi('ajustado', 'Ajustado', r.ajustado)}
                 {kpi('escalonado', 'Divergência', r.escalonado)}
                 {kpi('aprovado', 'Aprovado', r.aprovado)}
+                {r.encerrado > 0 && kpi('encerrado', 'Encerrado', r.encerrado)}
             </div>
 
             <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
