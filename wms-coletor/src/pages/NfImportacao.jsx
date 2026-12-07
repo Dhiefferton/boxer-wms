@@ -32,6 +32,7 @@ export default function NfImportacao() {
     const [notas, setNotas] = useState(null);
     const [carregandoNotas, setCarregandoNotas] = useState(true);
     const [filtro, setFiltro] = useState('');
+    const [buscaItem, setBuscaItem] = useState('');
     const [notaSelecionada, setNotaSelecionada] = useState(null);
     const [itens, setItens] = useState(null);
     const [carregandoItens, setCarregandoItens] = useState(false);
@@ -89,6 +90,7 @@ export default function NfImportacao() {
 
     function abrirNota(nota) {
         setNotaSelecionada(nota);
+        setBuscaItem('');
         setItens(null);
         setErro(null);
         setDevolverConfirmando(null);
@@ -419,6 +421,10 @@ export default function NfImportacao() {
     // ------------------------------------------------------------
     // Tela 2: itens da NF selecionada
     // ------------------------------------------------------------
+    const termoItem = buscaItem.trim().toLowerCase();
+    const itensVisiveis = !itens ? [] : !termoItem ? itens
+        : itens.filter((it) => `${it.sku || ''} ${it.descricao || ''}`.toLowerCase().includes(termoItem));
+
     if (!itemSelecionado) {
         return (
             <div className="tela">
@@ -445,8 +451,22 @@ export default function NfImportacao() {
                     </div>
                 )}
 
+                {itens && itens.length > 5 && (
+                    <input
+                        type="text"
+                        placeholder="Buscar item por SKU ou descrição"
+                        value={buscaItem}
+                        onChange={(e) => setBuscaItem(e.target.value)}
+                    />
+                )}
+                {itens && buscaItem.trim() && (
+                    <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {itensVisiveis.length} de {itens.length} item(ns)
+                    </p>
+                )}
+
                 {itens &&
-                    itens.map((item) => {
+                    itensVisiveis.map((item) => {
                         const completo = item.quantidadeRecebida >= item.quantidadeEsperada;
                         return (
                             <div key={item.id} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

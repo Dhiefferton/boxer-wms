@@ -248,119 +248,103 @@ router.get('/:id/itens', async (req, res) => {
         );
         const notaId = notaLocal.rows[0].id;
 
-        const itensFormatados = [];
-        for (const item of listaItens) {
+        // Lento com NF grande (07/12/2026, NF 153666 com 95 itens): antes eram 2 consultas
+        // por item, uma atrás da outra. Agora: 1 consulta para todos os produtos e 1 INSERT
+        // com todos os itens. A regra de cada item continua a mesma (ver comentário abaixo).
+        const skusNota = [...new Set(listaItens.map((it) => it.productPacking?.product?.code).filter(Boolean))];
+        const produtosPorSku = new Map();
+        if (skusNota.length) {
+            const pr = await client.query(
+                `SELECT sku, separado_pelo_almoxarifado, ativo, serializado, to_jsonb(produtos) ->> 'deposito' AS deposito FROM produtos WHERE sku = ANY($1::text[])`,
+                [skusNota]
+            );
+            for (const r of pr.rows) produtosPorSku.set(r.sku, r);
+        }
+
+        // "Peça": item que nao passa (e nunca vai passar) pelo fluxo normal de recebimento
+        // (gerar pallet/etiqueta via PATCH .../receber) - por isso já nasce marcado como
+        // recebido, senao a nota nunca fecharia sozinha. Mesmo criterio de "peca do
+        // almoxarifado" em itens_pedido (gravarPedido, poller.js): sem SKU, SKU nao cadastrado
+        // no WMS (ou excluido, ativo=false - achado NF 46046, SKU 701114), ou produto marcado
+        // "separado pelo Almoxarifado". So decide isso na CRIACAO do item (ON CONFLICT nao mexe
+        // na quantidade_recebida nem nessa flag). Almoxarifado vertical: PEC sem serial ativo
+        // -> recebe por lote (etiqueta por caixa); peça com serial (ALM) segue como antes.
+        const linhas = listaItens.map((item) => {
             const produto = item.productPacking?.product;
             const sku = produto?.code || null;
-
-            // "Peça": item que nao passa (e nunca vai passar) pelo fluxo
-            // normal de recebimento (gerar pallet/etiqueta via PATCH
-            // .../receber) - por isso já nasce marcado como recebido,
-            // senao a nota nunca fecharia sozinha. Mesma situacao e mesmo
-            // criterio usados pra "peca do almoxarifado" em itens_pedido
-            // (ver gravarPedido, poller.js): sem SKU, SKU nao cadastrado
-            // no WMS, ou produto cadastrado mas marcado "separado pelo
-            // Almoxarifado" (estoque fora do vertical/picking do WMS -
-            // nao faz sentido gerar pallet aqui tambem). So decide isso
-            // na CRIACAO do item (ON CONFLICT abaixo nao mexe nem na
-            // quantidade_recebida nem nessa flag) - reprocessar a tela
-            // depois nao pode desfazer um recebimento real já feito, nem
-            // remarcar um item que já nasceu automatico.
             let recebidoAutomaticamente = !sku;
             let ehAlmox = false;
-            if (sku && !recebidoAutomaticamente) {
-                const produtoLocal = await client.query(
-                    `SELECT separado_pelo_almoxarifado, ativo, serializado, to_jsonb(produtos) ->> 'deposito' AS deposito FROM produtos WHERE sku = $1`,
-                    [sku]
-                );
-                // Produto EXCLUIDO (soft-delete, ativo=false) conta como "nao
-                // cadastrado no WMS": nao tem estoque nem cadastro valido
-                // aqui, entao tambem nao faz sentido gerar pallet pra ele
-                // (achado NF 46046, SKU 701114).
-                recebidoAutomaticamente =
-                    produtoLocal.rowCount === 0 ||
-                    produtoLocal.rows[0].ativo === false ||
-                    produtoLocal.rows[0].separado_pelo_almoxarifado === true;
-                // Almoxarifado vertical: PEC sem serial ativo -> recebe por lote (etiqueta por caixa).
-                // Peça com serial (ALM) continua como antes por enquanto.
-                if (
-                    almoxLigado &&
-                    produtoLocal.rowCount > 0 &&
-                    produtoLocal.rows[0].ativo !== false &&
-                    produtoLocal.rows[0].separado_pelo_almoxarifado === true &&
-                    produtoLocal.rows[0].serializado !== true &&
-                    produtoLocal.rows[0].deposito === 'PEC'
-                ) {
+            if (sku) {
+                const pl = produtosPorSku.get(sku);
+                recebidoAutomaticamente = !pl || pl.ativo === false || pl.separado_pelo_almoxarifado === true;
+                if (almoxLigado && pl && pl.ativo !== false && pl.separado_pelo_almoxarifado === true && pl.serializado !== true && pl.deposito === 'PEC') {
                     recebidoAutomaticamente = false;
                     ehAlmox = true;
                 }
             }
+            return { item, produto, sku, recebidoAutomaticamente, ehAlmox };
+        });
 
-            const salvo = await client.query(
+        const salvosPorErp = new Map();
+        if (linhas.length) {
+            const valores = [];
+            const params = [];
+            linhas.forEach((l, i) => {
+                const b = i * 14;
+                valores.push(`($${b + 1}::uuid, $${b + 2}::bigint, $${b + 3}, $${b + 4}, $${b + 5}::numeric, CASE WHEN $${b + 6}::boolean THEN $${b + 5}::numeric ELSE 0::numeric END, $${b + 6}::boolean, $${b + 7}, $${b + 8}::numeric, $${b + 9}::numeric, $${b + 10}::numeric, $${b + 11}::numeric, $${b + 12}::numeric, $${b + 13}::numeric, $${b + 14}::numeric)`);
+                params.push(
+                    notaId, l.item.id, l.sku, l.produto?.description || null, l.item.quantity, l.recebidoAutomaticamente,
+                    l.item.unit?.code || null, l.item.unitValue,
+                    l.produto?.netWeightKg ?? null, l.produto?.grossWeightKg ?? null, l.produto?.lengthCm ?? null,
+                    l.produto?.widthCm ?? null, l.produto?.heightCm ?? null, l.produto?.volumeM3 ?? null
+                );
+            });
+            const ins = await client.query(
                 `INSERT INTO nf_importacao_itens
                     (nota_id, item_erp_id, sku, descricao, quantidade_esperada, quantidade_recebida,
                      recebido_automaticamente, unidade, valor_unitario,
                      peso_liquido_kg, peso_bruto_kg, comprimento_cm, largura_cm, altura_cm, volume_m3)
-                 VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN $5 ELSE 0::numeric END, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                 VALUES ${valores.join(', ')}
                  ON CONFLICT (item_erp_id) DO UPDATE SET quantidade_esperada = EXCLUDED.quantidade_esperada
-                 RETURNING id, quantidade_recebida, recebido_automaticamente, (xmax = 0) AS recem_criado`,
-                [
-                    notaId,
-                    item.id,
-                    sku,
-                    produto?.description || null,
-                    item.quantity,
-                    recebidoAutomaticamente,
-                    item.unit?.code || null,
-                    item.unitValue,
-                    produto?.netWeightKg ?? null,
-                    produto?.grossWeightKg ?? null,
-                    produto?.lengthCm ?? null,
-                    produto?.widthCm ?? null,
-                    produto?.heightCm ?? null,
-                    produto?.volumeM3 ?? null,
-                ]
+                 RETURNING id, item_erp_id, quantidade_recebida, recebido_automaticamente, (xmax = 0) AS recem_criado`,
+                params
             );
+            for (const r of ins.rows) salvosPorErp.set(String(r.item_erp_id), r);
+        }
 
-            // Peça (nasce direto "recebida", ver comentário acima): nunca
-            // passa pelo PATCH .../receber, que é o único lugar que hoje
-            // tenta capturar o Controle de Lote (capturarControleLote,
-            // mais abaixo) - sem isso, TODA peça ficava garantida de
-            // nunca ter entrada no Controle de Lote, mesmo quando o
-            // ZenERP tem a informação certinha (achado 24/09/2026, SKU
-            // 99063 da NF 143002). Só tenta na criação do item
-            // (recem_criado, via xmax=0) - um re-sync depois não repete
-            // a chamada ao ZenERP nem arrisca duplicar a tentativa.
-            // Só marca na criação (mesma regra do automático): item que já existia segue como estava.
-            if (ehAlmox && salvo.rows[0].recem_criado) {
-                await client.query(`UPDATE nf_importacao_itens SET almox = true WHERE id = $1`, [salvo.rows[0].id]);
-            }
+        const novosAlmox = linhas.filter((l) => l.ehAlmox && salvosPorErp.get(String(l.item.id))?.recem_criado).map((l) => salvosPorErp.get(String(l.item.id)).id);
+        if (novosAlmox.length) await client.query(`UPDATE nf_importacao_itens SET almox = true WHERE id = ANY($1)`, [novosAlmox]);
 
-            if (recebidoAutomaticamente && salvo.rows[0].recem_criado && sku) {
+        const itensFormatados = [];
+        for (const l of linhas) {
+            const salvo = salvosPorErp.get(String(l.item.id));
+            if (!salvo) continue;
+            // Peça (nasce direto "recebida"): tenta o Controle de Lote só na criação (achado
+            // 24/09/2026, SKU 99063 da NF 143002) - um re-sync depois não repete a chamada ao Zen.
+            if (l.recebidoAutomaticamente && salvo.recem_criado && l.sku) {
                 await capturarControleLote({
                     notaId,
-                    sku,
+                    sku: l.sku,
                     numeroNf: nota.number,
-                    modelo: produto?.description || null,
-                    quantidadeRecebidaAgora: item.quantity,
+                    modelo: l.produto?.description || null,
+                    quantidadeRecebidaAgora: l.item.quantity,
                 });
             }
-
             itensFormatados.push({
-                id: salvo.rows[0].id,
-                sku,
-                descricao: produto?.description || null,
-                quantidadeEsperada: item.quantity,
-                quantidadeRecebida: Number(salvo.rows[0].quantidade_recebida),
-                recebidoAutomaticamente: salvo.rows[0].recebido_automaticamente,
-                unidade: item.unit?.code || null,
-                valorUnitario: item.unitValue,
-                pesoLiquidoKg: produto?.netWeightKg ?? null,
-                pesoBrutoKg: produto?.grossWeightKg ?? null,
-                comprimentoCm: produto?.lengthCm ?? null,
-                larguraCm: produto?.widthCm ?? null,
-                alturaCm: produto?.heightCm ?? null,
-                volumeM3: produto?.volumeM3 ?? null,
+                id: salvo.id,
+                sku: l.sku,
+                descricao: l.produto?.description || null,
+                quantidadeEsperada: l.item.quantity,
+                quantidadeRecebida: Number(salvo.quantidade_recebida),
+                recebidoAutomaticamente: salvo.recebido_automaticamente,
+                unidade: l.item.unit?.code || null,
+                valorUnitario: l.item.unitValue,
+                pesoLiquidoKg: l.produto?.netWeightKg ?? null,
+                pesoBrutoKg: l.produto?.grossWeightKg ?? null,
+                comprimentoCm: l.produto?.lengthCm ?? null,
+                larguraCm: l.produto?.widthCm ?? null,
+                alturaCm: l.produto?.heightCm ?? null,
+                volumeM3: l.produto?.volumeM3 ?? null,
             });
         }
 
@@ -389,9 +373,10 @@ router.get('/:id/itens', async (req, res) => {
         for (const it of itensFormatados) it.almox = almoxPorId.get(String(it.id)) === true;
 
         await client.query('COMMIT');
-        // Auto-cura do Controle de Lote (ver reconciliarControleLoteNota).
-        await reconciliarLotesAoAbrirNota(notaId);
         res.json({ notaId, status: statusFinal, itens: itensFormatados });
+        // Auto-cura do Controle de Lote (ver reconciliarControleLoteNota): roda depois de
+        // responder - antes segurava a tela até 7 s em toda abertura da nota (07/12/2026).
+        reconciliarLotesAoAbrirNota(notaId).catch(() => {});
     } catch (erro) {
         await client.query('ROLLBACK');
         console.error(erro);
