@@ -184,7 +184,7 @@ function MontarEnvio({ abrir, abas }) {
                     </select>
                 )}
                 <button onClick={() => carregar(true)} title="Buscar notas novas no Zen" disabled={atualizando}><RotateCw size={14} /></button>
-                <button onClick={relerNotas} disabled={!!relendo || atualizando} title="Ler de novo no Zen as notas desta lista (transportadora e frete como estão na nota agora)"
+                <button onClick={relerNotas} disabled={!!relendo || atualizando} title="Ler de novo no Zen as notas de ontem e de hoje desta lista (transportadora e frete como estão na nota agora)"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <FileSearch size={14} />
                     {relendo ? `Relendo... ${relendo.lidas}${relendo.faltam != null ? ` (faltam ${relendo.faltam})` : ''}` : 'Reler notas'}

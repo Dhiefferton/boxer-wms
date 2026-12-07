@@ -458,17 +458,17 @@ router.get('/disponiveis', async (req, res) => {
     }
 });
 
-// POST /envios/disponiveis/reler { iniciar?, dias? } — botão "Reler notas" (07/12/2026): lê de novo no Zen, nota por nota,
-// as notas da lista "Montar envio" (fora de envio, dos últimos `dias`, padrão 30) e grava o que está na nota AGORA
+// POST /envios/disponiveis/reler { iniciar? } — botão "Reler notas" (07/12/2026): lê de novo no Zen, nota por nota,
+// as notas da lista "Montar envio" (fora de envio, só de ONTEM e HOJE, para não pesar) e grava o que está na nota AGORA
 // (transportadora, tipo de frete, redespacho - inclusive se ficou em branco). Em partes: chamar até faltam = 0.
 router.post('/disponiveis/reler', async (req, res) => {
     try {
         if (req.body?.iniciar) {
-            const dias = Math.min(Math.max(Number(req.body?.dias) || 30, 1), 120);
+            const ontem = somarDias(hojeSP(), -1); // dia anterior e o dia atual (horário de Brasília)
             await pool.query(
                 `UPDATE notas_saida_envio n SET reler_pendente = true
-                  WHERE n.numero IS NOT NULL AND n.data >= GREATEST($1::date, CURRENT_DATE - $2::int)
-                    AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = n.nf_id)`, [FATURADOS_DESDE, dias]);
+                  WHERE n.numero IS NOT NULL AND n.data >= GREATEST($1::date, $2::date)
+                    AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = n.nf_id)`, [FATURADOS_DESDE, ontem]);
         }
         const fim = Date.now() + 8500;
         const { rows: lote } = await pool.query(`SELECT nf_id FROM notas_saida_envio WHERE reler_pendente ORDER BY data DESC, nf_id DESC LIMIT 60`);
