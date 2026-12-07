@@ -6,6 +6,19 @@ const pool = require('../db');
 const { PALLET_COMPRIMENTO_CM, PALLET_LARGURA_CM, PALLET_ALTURA_CM, lastroEfetivo, calcularTotalPorPallet } = require('../lib/capacidadePallet');
 
 const router = express.Router();
+
+// Tira espaços do começo/fim de SKU, descrição e código de barras antes de
+// gravar. Um SKU salvo como "5502304 " (com espaço no fim) não casa com o
+// SKU que vem do ZenERP, e o item da NF vira "peça sem cadastro" (caso da
+// devolução NF 1057, 07/12/2026).
+router.use((req, res, next) => {
+    if (req.body && typeof req.body === 'object' && ['POST', 'PUT', 'PATCH'].includes(req.method)) {
+        for (const campo of ['sku', 'descricao', 'codigoBarras']) {
+            if (typeof req.body[campo] === 'string') req.body[campo] = req.body[campo].trim();
+        }
+    }
+    next();
+});
 const { garantirEtiquetaMestre, etiquetaDoProduto, usaEtiquetaMestre } = require('../lib/etiqueta-mestre');
 
 // Endereço do item no picking (24/11/2026): texto livre (ex.: "R1-A-03",
