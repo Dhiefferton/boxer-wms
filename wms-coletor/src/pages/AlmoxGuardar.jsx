@@ -6,9 +6,9 @@ import BipagemInput from '../components/BipagemInput.jsx';
 // ============================================================
 // Guardar - Almoxarifado (etapa 4, 27/11/2026)
 // 1) bipa a etiqueta do lote (precisa estar conferido)
-// 2) guarda direto na caixa bin (lote inteiro ou parte) e/ou
-// 3) o sistema sugere a posição no vertical (mesmo SKU > misto > vazia)
-//    e o operador bipa a etiqueta da posição (R8-A-A1...) para confirmar.
+// 2) o colaborador escolhe onde guarda: caixa bin (lote inteiro ou parte) e/ou
+// 3) vertical - bipa a etiqueta da posição (R8-A-A1...). Sem sugestão automática
+//    de posição desde 07/12/2026 (o colaborador diz onde guarda).
 // Lote já guardado bipado aqui = mudar de posição.
 // 07/12/2026: caixa bin direto; o componente GuardarLote também é usado no
 // Recebimento por NF (passo 3, abre sozinho depois da conferência).
@@ -28,6 +28,7 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
     const [aviso, setAviso] = useState(null);
     const [gravando, setGravando] = useState(false);
     const [qtdBin, setQtdBin] = useState('');
+    const [destino, setDestino] = useState(null); // 'bin' | 'vertical' - o colaborador escolhe (07/12/2026)
 
     useEffect(() => {
         let vivo = true;
@@ -35,6 +36,7 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
         setErro(null);
         setAviso(null);
         setQtdBin('');
+        setDestino(null);
         api.get(`/almox-vertical/guardar/${encodeURIComponent(String(codigo).trim())}`)
             .then((r) => { if (vivo) setAtual(r); })
             .catch((e) => { if (vivo) setErro(e.message); });
@@ -56,7 +58,7 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
             const z = textoZen(r.zen);
             onFeito(
                 (r.movidoDe ? `${r.lote} mudado de ${r.movidoDe} para ${r.endereco}.` : `${r.lote} guardado em ${r.endereco}.`) + (z.ok || ''),
-                [r.foraDaSugestao ? 'Posição diferente da sugerida.' : null, z.alerta].filter(Boolean).join(' ') || null
+                z.alerta || null
             );
         } catch (e) {
             setErro(e.message);
@@ -84,6 +86,7 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
                 });
                 setAtual({ ...atual, lote: { ...atual.lote, quantidade: r.saldoLote }, sugestoes: r.endereco ? atual.sugestoes : r.sugestoes || atual.sugestoes, bin: { ...(atual.bin || {}), etiqueta: r.etiqueta, saldo: r.saldoBin } });
                 setQtdBin('');
+                setDestino(null);
             }
         } catch (e) {
             setErro(e.message);
@@ -129,54 +132,52 @@ export function GuardarLote({ codigo, onFeito, onVoltar, onTrocarLote, semVoltar
                 </p>
             </div>
 
-            <div className="card">
-                <p style={{ fontSize: 13, fontWeight: 700 }}>Guardar na caixa bin</p>
-                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {atual.bin?.etiqueta || `M${atual.lote.sku}`}
-                    {atual.bin?.endereco ? ` · ${atual.bin.endereco}` : ''} · saldo {atual.bin?.saldo ?? 0}
-                </p>
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                    <input
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        placeholder="Qtd"
-                        value={qtdBin}
-                        onChange={(e) => setQtdBin(e.target.value)}
-                        style={{ flex: 1, minWidth: 0, fontSize: 16 }}
-                    />
-                    <button disabled={gravando} onClick={() => guardarNaBin(false)} style={{ whiteSpace: 'nowrap' }}>
-                        Guardar parte
-                    </button>
-                </div>
-                <button className="primary" disabled={gravando} onClick={() => guardarNaBin(true)} style={{ width: '100%', marginTop: 8 }}>
-                    Lote inteiro na caixa bin ({atual.lote.quantidade})
+            <p style={{ fontSize: 15, fontWeight: 700, textAlign: 'center' }}>Onde vai guardar{atual.lote.endereco ? '' : ' o que tem no lote'}?</p>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button className={destino === 'bin' ? 'primary' : ''} disabled={gravando} onClick={() => { setDestino('bin'); setErro(null); }}>
+                    Caixa bin
+                </button>
+                <button className={destino === 'vertical' ? 'primary' : ''} disabled={gravando} onClick={() => { setDestino('vertical'); setErro(null); }}>
+                    Vertical
                 </button>
             </div>
 
-            <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>Ou guarde {atual.lote.endereco ? 'em outra posição' : 'no vertical'} (o lote inteiro ou o que sobrou):</p>
-
-            {atual.sugestoes.length > 0 ? (
-                <>
-                    <div className="card" style={{ background: 'var(--warning-bg)' }}>
-                        <p style={{ fontSize: 11, color: 'var(--warning-text)' }}>Guardar em</p>
-                        <p style={{ fontSize: 26, fontWeight: 800, color: 'var(--warning-text)' }}>{atual.sugestoes[0].codigo}</p>
-                        <p style={{ fontSize: 12, color: 'var(--warning-text)' }}>
-                            {atual.sugestoes[0].motivo}
-                            {atual.sugestoes[0].caixas > 0 ? ` · ${atual.sugestoes[0].caixas} caixa(s) lá` : ''}
-                        </p>
+            {destino === 'bin' && (
+                <div className="card">
+                    <p style={{ fontSize: 13, fontWeight: 700 }}>Guardar na caixa bin</p>
+                    <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {atual.bin?.etiqueta || `M${atual.lote.sku}`}
+                        {atual.bin?.endereco ? ` · ${atual.bin.endereco}` : ''} · saldo {atual.bin?.saldo ?? 0}
+                    </p>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                        <input
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            placeholder="Qtd"
+                            value={qtdBin}
+                            onChange={(e) => setQtdBin(e.target.value)}
+                            style={{ flex: 1, minWidth: 0, fontSize: 16 }}
+                        />
+                        <button disabled={gravando} onClick={() => guardarNaBin(false)} style={{ whiteSpace: 'nowrap' }}>
+                            Guardar parte
+                        </button>
                     </div>
-                    {atual.sugestoes.length > 1 && (
-                        <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                            Outras opções: {atual.sugestoes.slice(1).map((s) => `${s.codigo} (${s.motivo.toLowerCase()})`).join(' · ')}
-                        </p>
-                    )}
-                </>
-            ) : (
-                <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>Nenhuma posição livre no vertical do almoxarifado.</p>
+                    <button className="primary" disabled={gravando} onClick={() => guardarNaBin(true)} style={{ width: '100%', marginTop: 8 }}>
+                        Lote inteiro na caixa bin ({atual.lote.quantidade})
+                    </button>
+                </div>
             )}
 
-            <BipagemInput label="Bipe a etiqueta da posição" onBipar={biparPosicao} disabled={gravando} />
+            {destino === 'vertical' && (
+                <>
+                    <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {atual.lote.endereco ? `Hoje em ${atual.lote.endereco}. ` : ''}Bipe a etiqueta da posição onde está guardando (R8 ou R9).
+                    </p>
+                    <BipagemInput label="Bipe a etiqueta da posição" onBipar={biparPosicao} disabled={gravando} />
+                </>
+            )}
+
             {gravando && <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Gravando…</p>}
             {erro && <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>{erro}</p>}
         </div>
