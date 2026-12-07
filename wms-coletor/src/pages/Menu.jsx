@@ -54,8 +54,6 @@ export default function Menu() {
         // Almoxarifado vertical (etapa 3): só aparece com a função 'almox_vertical_recebimento' ligada.
         ...(flag?.('almox_vertical_recebimento')
             ? [
-                  { rota: '/almox-conferencia', label: 'Conferência Almoxarifado', contador: null, cor: 'warning', permissao: 'col.almox_conferencia' },
-                  { rota: '/almox-guardar', label: 'Guardar no vertical (Almox)', contador: null, cor: 'warning', permissao: 'col.almox_guardar' },
                   { rota: '/almox-reposicao', label: 'Reposição caixa bin (Almox)', contador: null, cor: 'warning', permissao: 'col.almox_reposicao' },
               ]
             : []),
