@@ -5,6 +5,8 @@ import { useAuth } from '../auth/AuthContext.jsx';
 import EtiquetasTermicas10x5 from '../components/EtiquetaTermica10x5.jsx';
 
 import LinkNfZen from '../components/LinkNfZen';
+import { ConferenciaItem } from './AlmoxConferencia.jsx';
+import { GuardarLote } from './AlmoxGuardar.jsx';
 const DEPOSITOS = ['Maquinas', 'Avarias', 'Verde', 'Vermelho', 'Amarelo'];
 
 // Etiqueta de endereco (QR do pallet + SKU + qtd + endereco) no recebimento: desligada em 19/10/2026.
@@ -33,6 +35,9 @@ export default function NfImportacao() {
     const [carregandoNotas, setCarregandoNotas] = useState(true);
     const [filtro, setFiltro] = useState('');
     const [buscaItem, setBuscaItem] = useState('');
+    // Peças do almoxarifado (07/12/2026): receber -> conferir -> guardar, um passo abre o outro.
+    // { etapa: 'conferir'|'guardar'|'fim', nfItemId, fila: [lotes], idx, avisos: [], divergente }
+    const [fluxoAlmox, setFluxoAlmox] = useState(null);
     const [notaSelecionada, setNotaSelecionada] = useState(null);
     const [itens, setItens] = useState(null);
     const [carregandoItens, setCarregandoItens] = useState(false);
@@ -213,10 +218,63 @@ export default function NfImportacao() {
     }
 
     function voltarParaItens() {
+        const recarregar = !!fluxoAlmox || !!resultado;
         setItemSelecionado(null);
         setResultado(null);
         setErro(null);
         setRetiradoInfo(null);
+        setFluxoAlmox(null);
+        if (recarregar && notaSelecionada) recarregarItens();
+    }
+
+    function recarregarItens() {
+        api.get(`/nf-importacao/${notaSelecionada.id}/itens`)
+            .then((resposta) => setItens(resposta.itens))
+            .catch(() => {});
+    }
+
+    async function filaParaGuardar(nfItemId) {
+        const r = await api.get(`/almox-vertical/lotes?nfItemId=${encodeURIComponent(nfItemId)}`);
+        return (r.lotes || []).filter((l) => l.status === 'conferido' && Number(l.saldo) > 0).map((l) => l.codigo);
+    }
+
+    // Passo 2 -> 3: conferiu, já abre o guardar das caixas desse item
+    async function aposConferir(situacao, r) {
+        if (situacao !== 'conferido') {
+            setFluxoAlmox((f) => ({ ...f, etapa: 'fim', divergente: true, avisos: [`${r.sku}: ${r.lotes} caixa(s) marcada(s) como peça diferente - ficam bloqueadas, não vão para guardar.`] }));
+            return;
+        }
+        try {
+            const fila = await filaParaGuardar(fluxoAlmox.nfItemId);
+            setFluxoAlmox((f) => ({ ...f, etapa: fila.length ? 'guardar' : 'fim', fila, idx: 0, avisos: [`${r.sku}: ${r.lotes} caixa(s) conferida(s).`] }));
+        } catch (e) {
+            setErro(e.message);
+        }
+    }
+
+    function aposGuardarLote(texto, alerta) {
+        setFluxoAlmox((f) => {
+            const avisos = [...(f.avisos || []), alerta ? `${texto} ${alerta}` : texto];
+            const prox = f.idx + 1;
+            return prox < f.fila.length ? { ...f, idx: prox, avisos } : { ...f, etapa: 'fim', avisos };
+        });
+    }
+
+    // Retomar um item do almoxarifado que ficou no meio (recebido, falta conferir ou guardar)
+    async function continuarAlmox(item) {
+        setErro(null);
+        setItemSelecionado(item);
+        setResultado({ almox: true, lotes: [], retomada: true });
+        if (item.almoxPendente === 'conferir') {
+            setFluxoAlmox({ etapa: 'conferir', nfItemId: item.id, avisos: [] });
+            return;
+        }
+        try {
+            const fila = await filaParaGuardar(item.id);
+            setFluxoAlmox({ etapa: fila.length ? 'guardar' : 'fim', nfItemId: item.id, fila, idx: 0, avisos: [] });
+        } catch (e) {
+            setErro(e.message);
+        }
     }
 
     // Monta a lista de caixas (uma linha por caixa, editável) a partir de
@@ -239,6 +297,7 @@ export default function NfImportacao() {
                 caixas: caixas.map(Number),
             });
             setResultado(resposta);
+            setFluxoAlmox({ etapa: 'conferir', nfItemId: itemSelecionado.id, avisos: [] });
         } catch (e) {
             setErro(e.message);
         } finally {
@@ -525,6 +584,15 @@ export default function NfImportacao() {
                                     )
                                 )}
 
+                                {item.almox && item.almoxPendente && (
+                                    <button
+                                        className="primary"
+                                        onClick={() => continuarAlmox(item)}
+                                        style={{ minHeight: 40, padding: '8px 12px', fontSize: 13 }}
+                                    >
+                                        {item.almoxPendente === 'conferir' ? 'Continuar: conferir as caixas' : `Continuar: guardar ${item.almoxGuardar || ''} caixa(s)`}
+                                    </button>
+                                )}
                                 {item.almox && Number(item.quantidadeRecebida) > 0 && (
                                     <>
                                         <button
@@ -625,23 +693,88 @@ export default function NfImportacao() {
 
             {resultado?.almox ? (
                 <>
-                    <div className="card" style={{ background: 'var(--success-bg)' }}>
-                        <p style={{ fontSize: 11, color: 'var(--success-text)' }}>Almoxarifado · aguardando conferência</p>
-                        <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--success-text)' }}>
-                            {resultado.lotes.length} lote(s): {resultado.lotes[0].codigo}
-                            {resultado.lotes.length > 1 ? ` a ${resultado.lotes[resultado.lotes.length - 1].codigo}` : ''}
-                        </p>
-                        <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Cole uma etiqueta em cada caixa.</p>
-                        {resultado.notaConcluida && (
-                            <p style={{ fontSize: 12, color: 'var(--success-text)', marginTop: 4 }}>
-                                NF concluída - todos os itens foram recebidos.
-                            </p>
-                        )}
+                    <div className="card" style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'center', fontSize: 12 }}>
+                        {[['receber', '1. Receber'], ['conferir', '2. Conferir'], ['guardar', '3. Guardar']].map(([k, rot], i) => {
+                            const ordem = { receber: 0, conferir: 1, guardar: 2, fim: 3 };
+                            const atualIdx = ordem[fluxoAlmox?.etapa || 'conferir'];
+                            const feito = i < atualIdx || (fluxoAlmox?.etapa === 'fim' && !(fluxoAlmox?.divergente && i === 2));
+                            const ativo = i === atualIdx;
+                            return (
+                                <span key={k} style={{ padding: '3px 10px', borderRadius: 10, fontWeight: ativo ? 700 : 500, background: ativo ? 'var(--warning-bg)' : feito ? 'var(--success-bg)' : 'transparent', color: ativo ? 'var(--warning-text)' : feito ? 'var(--success-text)' : 'var(--text-muted)' }}>
+                                    {feito ? '✓ ' : ''}{rot}
+                                </span>
+                            );
+                        })}
                     </div>
-                    <EtiquetasTermicas10x5 etiquetas={resultado.lotes.map((l) => ({ tipo: 'lote', ...l }))} />
-                    <button className="primary" style={{ width: '100%', marginTop: 8 }} onClick={voltarParaItens}>
-                        Voltar pros itens
-                    </button>
+
+                    {!resultado.retomada && resultado.lotes.length > 0 && (
+                        <>
+                            <div className="card" style={{ background: 'var(--success-bg)' }}>
+                                <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--success-text)' }}>
+                                    {resultado.lotes.length} lote(s): {resultado.lotes[0].codigo}
+                                    {resultado.lotes.length > 1 ? ` a ${resultado.lotes[resultado.lotes.length - 1].codigo}` : ''}
+                                </p>
+                                <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Cole uma etiqueta em cada caixa.</p>
+                                {resultado.notaConcluida && (
+                                    <p style={{ fontSize: 12, color: 'var(--success-text)', marginTop: 4 }}>NF concluída - todos os itens foram recebidos.</p>
+                                )}
+                            </div>
+                            {fluxoAlmox?.etapa === 'conferir' && <EtiquetasTermicas10x5 etiquetas={resultado.lotes.map((l) => ({ tipo: 'lote', ...l }))} />}
+                        </>
+                    )}
+
+                    {fluxoAlmox?.avisos?.length > 0 && fluxoAlmox.etapa !== 'fim' && (
+                        <div className="card" style={{ background: 'var(--success-bg)' }}>
+                            {fluxoAlmox.avisos.map((a, i) => (
+                                <p key={i} style={{ fontSize: 12, color: 'var(--success-text)' }}>{a}</p>
+                            ))}
+                        </div>
+                    )}
+
+                    {fluxoAlmox?.etapa === 'conferir' && (
+                        <ConferenciaItem nfItemId={fluxoAlmox.nfItemId} semVoltar onConcluido={aposConferir} />
+                    )}
+
+                    {fluxoAlmox?.etapa === 'guardar' && fluxoAlmox.fila.length > 0 && (
+                        <>
+                            <GuardarLote
+                                key={fluxoAlmox.fila[fluxoAlmox.idx]}
+                                codigo={fluxoAlmox.fila[fluxoAlmox.idx]}
+                                semVoltar
+                                rotulo={`Caixa ${fluxoAlmox.idx + 1} de ${fluxoAlmox.fila.length}`}
+                                onFeito={aposGuardarLote}
+                                onTrocarLote={(c) => {
+                                    const i = fluxoAlmox.fila.indexOf(c);
+                                    if (i >= 0) setFluxoAlmox((f) => ({ ...f, idx: i }));
+                                }}
+                            />
+                            <button onClick={voltarParaItens} style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                                Guardar o resto depois
+                            </button>
+                        </>
+                    )}
+
+                    {fluxoAlmox?.etapa === 'fim' && (
+                        <>
+                            <div className="card" style={{ background: fluxoAlmox.divergente ? 'var(--danger-bg)' : 'var(--success-bg)' }}>
+                                <p style={{ fontSize: 14, fontWeight: 700, color: fluxoAlmox.divergente ? 'var(--danger-text)' : 'var(--success-text)' }}>
+                                    {fluxoAlmox.divergente ? 'Item com peça diferente' : 'Item concluído: recebido, conferido e guardado'}
+                                </p>
+                                {(fluxoAlmox.avisos || []).map((a, i) => (
+                                    <p key={i} style={{ fontSize: 12, color: fluxoAlmox.divergente ? 'var(--danger-text)' : 'var(--success-text)' }}>{a}</p>
+                                ))}
+                            </div>
+                            <button className="primary" style={{ width: '100%' }} onClick={voltarParaItens}>
+                                Voltar pros itens
+                            </button>
+                        </>
+                    )}
+
+                    {fluxoAlmox?.etapa === 'conferir' && (
+                        <button onClick={voltarParaItens} style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                            Conferir depois
+                        </button>
+                    )}
                 </>
             ) : itemSelecionado.almox ? (
                 <>

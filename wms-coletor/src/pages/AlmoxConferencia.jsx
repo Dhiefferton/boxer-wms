@@ -86,56 +86,26 @@ function Selo({ situacao }) {
     );
 }
 
-export default function AlmoxConferencia() {
-    const navigate = useNavigate();
-    const [itens, setItens] = useState(null);
+// Conferência de UM item da NF (foto x catálogo). Usada pela tela "Conferência
+// Almoxarifado" e, desde 07/12/2026, direto no Recebimento por NF (passo 2,
+// abre sozinho depois de gerar as etiquetas de lote).
+export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) {
+    const [aberto, setAberto] = useState(null);
     const [erro, setErro] = useState(null);
-    const [aviso, setAviso] = useState(null);
-    const [aberto, setAberto] = useState(null); // detalhe do item
     const [obs, setObs] = useState('');
     const [enviando, setEnviando] = useState(false);
     const [salvando, setSalvando] = useState(null);
     const [ampliada, setAmpliada] = useState(null);
     const inputRef = useRef(null);
 
-    async function carregar() {
-        setErro(null);
-        try {
-            const r = await api.get('/almox-vertical/conferencia');
-            setItens(r.itens || []);
-        } catch (e) {
-            setErro(e.message);
-        }
-    }
     useEffect(() => {
-        carregar();
-    }, []);
-
-    async function abrir(nfItemId) {
+        let vivo = true;
         setErro(null);
-        try {
-            const r = await api.get(`/almox-vertical/conferencia/${nfItemId}`);
-            setAberto(r);
-            setObs(r.observacao || '');
-        } catch (e) {
-            setErro(e.message);
-        }
-    }
-
-    async function bipar(codigo) {
-        setErro(null);
-        setAviso(null);
-        try {
-            const l = await api.get(`/almox-vertical/lote/${encodeURIComponent(codigo.trim())}`);
-            if (!l.nfItemId) {
-                setErro(`Lote ${l.codigo} não veio de NF - não passa por esta conferência`);
-                return;
-            }
-            await abrir(l.nfItemId);
-        } catch (e) {
-            setErro(e.message);
-        }
-    }
+        api.get(`/almox-vertical/conferencia/${nfItemId}`)
+            .then((r) => { if (vivo) { setAberto(r); setObs(r.observacao || ''); } })
+            .catch((e) => { if (vivo) setErro(e.message); });
+        return () => { vivo = false; };
+    }, [nfItemId]);
 
     async function aoEscolherFoto(ev) {
         const arquivo = ev.target.files?.[0];
@@ -177,13 +147,7 @@ export default function AlmoxConferencia() {
         setErro(null);
         try {
             const r = await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}`, { situacao, observacao: obs.trim() });
-            setAviso(
-                situacao === 'conferido'
-                    ? `${aberto.sku}: ${r.lotes} caixa(s) conferida(s) - liberadas para guardar no vertical.`
-                    : `${aberto.sku}: ${r.lotes} caixa(s) marcada(s) como peça diferente.`
-            );
-            setAberto(null);
-            await carregar();
+            onConcluido && onConcluido(situacao, { ...r, sku: aberto.sku, lotesItem: aberto.lotes });
         } catch (e) {
             setErro(e.message);
         } finally {
@@ -191,17 +155,22 @@ export default function AlmoxConferencia() {
         }
     }
 
-    // ---------------- Detalhe do item ----------------
-    if (aberto) {
-        const ultima = aberto.fotos[aberto.fotos.length - 1];
-        const pendente = aberto.situacao !== 'conferido';
+    if (!aberto) {
         return (
-            <div className="tela">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <button onClick={() => { setAberto(null); setErro(null); }}>←</button>
-                    <Selo situacao={aberto.situacao} />
-                </div>
-
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {!semVoltar && <button onClick={onVoltar} style={{ alignSelf: 'flex-start' }}>←</button>}
+                {erro ? <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>{erro}</p> : <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Carregando a conferência…</p>}
+            </div>
+        );
+    }
+    const ultima = aberto.fotos[aberto.fotos.length - 1];
+    const pendente = aberto.situacao !== 'conferido';
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                {semVoltar ? <span /> : <button onClick={onVoltar}>←</button>}
+                <Selo situacao={aberto.situacao} />
+            </div>
                 <div className="card">
                     <p style={{ fontSize: 14, fontWeight: 600 }}>{aberto.sku}</p>
                     <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{aberto.descricao}</p>
@@ -293,6 +262,61 @@ export default function AlmoxConferencia() {
                         <ImagemAuth caminho={ampliada} alt="" style={{ border: 'none', aspectRatio: 'auto', maxHeight: '90vh' }} />
                     </div>
                 )}
+        </div>
+    );
+}
+
+export default function AlmoxConferencia() {
+    const navigate = useNavigate();
+    const [itens, setItens] = useState(null);
+    const [erro, setErro] = useState(null);
+    const [aviso, setAviso] = useState(null);
+    const [abertoId, setAbertoId] = useState(null);
+
+    async function carregar() {
+        setErro(null);
+        try {
+            const r = await api.get('/almox-vertical/conferencia');
+            setItens(r.itens || []);
+        } catch (e) {
+            setErro(e.message);
+        }
+    }
+    useEffect(() => {
+        carregar();
+    }, []);
+
+    async function bipar(codigo) {
+        setErro(null);
+        setAviso(null);
+        try {
+            const l = await api.get(`/almox-vertical/lote/${encodeURIComponent(codigo.trim())}`);
+            if (!l.nfItemId) {
+                setErro(`Lote ${l.codigo} não veio de NF - não passa por esta conferência`);
+                return;
+            }
+            setAbertoId(l.nfItemId);
+        } catch (e) {
+            setErro(e.message);
+        }
+    }
+
+    if (abertoId) {
+        return (
+            <div className="tela">
+                <ConferenciaItem
+                    nfItemId={abertoId}
+                    onVoltar={() => setAbertoId(null)}
+                    onConcluido={(situacao, r) => {
+                        setAviso(
+                            situacao === 'conferido'
+                                ? `${r.sku}: ${r.lotes} caixa(s) conferida(s) - liberadas para guardar.`
+                                : `${r.sku}: ${r.lotes} caixa(s) marcada(s) como peça diferente.`
+                        );
+                        setAbertoId(null);
+                        carregar();
+                    }}
+                />
             </div>
         );
     }
@@ -322,7 +346,7 @@ export default function AlmoxConferencia() {
                 itens.map((it) => (
                     <button
                         key={it.nfItemId}
-                        onClick={() => abrir(it.nfItemId)}
+                        onClick={() => setAbertoId(it.nfItemId)}
                         style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
                     >
                         <span style={{ fontWeight: 600, display: 'flex', gap: 6, alignItems: 'center' }}>

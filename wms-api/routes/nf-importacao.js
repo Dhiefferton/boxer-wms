@@ -371,6 +371,29 @@ router.get('/:id/itens', async (req, res) => {
         );
         const almoxPorId = new Map(marcasAlmox.rows.map((r) => [String(r.id), r.almox]));
         for (const it of itensFormatados) it.almox = almoxPorId.get(String(it.id)) === true;
+        // Passo seguinte do almoxarifado no próprio recebimento (07/12/2026): conferir ou guardar.
+        const idsAlmox = itensFormatados.filter((it) => it.almox && Number(it.quantidadeRecebida) > 0).map((it) => it.id);
+        if (idsAlmox.length) {
+            try {
+                await client.query('SAVEPOINT almox_pend');
+                const pend = await client.query(
+                    `SELECT nf_item_id,
+                            count(*) FILTER (WHERE status IN ('aguardando_conferencia','divergente'))::int AS conferir,
+                            count(*) FILTER (WHERE status = 'conferido' AND endereco_id IS NULL AND quantidade > 0)::int AS guardar
+                       FROM almox_lotes WHERE nf_item_id = ANY($1) GROUP BY nf_item_id`,
+                    [idsAlmox]
+                );
+                const porItem = new Map(pend.rows.map((r) => [String(r.nf_item_id), r]));
+                for (const it of itensFormatados) {
+                    const r = porItem.get(String(it.id));
+                    if (r) it.almoxPendente = r.conferir > 0 ? 'conferir' : r.guardar > 0 ? 'guardar' : null;
+                    if (r && r.guardar) it.almoxGuardar = r.guardar;
+                }
+            } catch (e) {
+                await client.query('ROLLBACK TO SAVEPOINT almox_pend').catch(() => {});
+                console.warn('[almox] pendências do recebimento:', e.message);
+            }
+        }
 
         await client.query('COMMIT');
         res.json({ notaId, status: statusFinal, itens: itensFormatados });
