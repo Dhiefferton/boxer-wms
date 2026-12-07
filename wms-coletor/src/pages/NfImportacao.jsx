@@ -241,7 +241,7 @@ export default function NfImportacao() {
     // Passo 2 -> 3: conferiu, já abre o guardar das caixas desse item
     async function aposConferir(situacao, r) {
         if (situacao !== 'conferido') {
-            setFluxoAlmox((f) => ({ ...f, etapa: 'fim', divergente: true, avisos: [`${r.sku}: ${r.lotes} caixa(s) marcada(s) como peça diferente - ficam bloqueadas, não vão para guardar.`] }));
+            setFluxoAlmox((f) => ({ ...f, etapa: 'fim', divergente: true, avisos: [`${r.sku}: ${r.lotes} caixa(s) travada(s) por divergência. Só seguem para guardar depois de resolver (botão "Travado - resolver" na lista de itens).`] }));
             return;
         }
         try {
@@ -265,7 +265,7 @@ export default function NfImportacao() {
         setErro(null);
         setItemSelecionado(item);
         setResultado({ almox: true, lotes: [], retomada: true });
-        if (item.almoxPendente === 'conferir') {
+        if (item.almoxPendente === 'conferir' || item.almoxPendente === 'travado') {
             setFluxoAlmox({ etapa: 'conferir', nfItemId: item.id, avisos: [] });
             return;
         }
@@ -584,7 +584,15 @@ export default function NfImportacao() {
                                     )
                                 )}
 
-                                {item.almox && item.almoxPendente && (
+                                {item.almox && item.almoxPendente === 'travado' && (
+                                    <button
+                                        onClick={() => continuarAlmox(item)}
+                                        style={{ minHeight: 40, padding: '8px 12px', fontSize: 13, background: 'var(--danger-bg)', color: 'var(--danger-text)', borderColor: 'var(--danger-text)', fontWeight: 700 }}
+                                    >
+                                        Travado: {{ quantidade: 'quantidade diferente', modelo: 'modelo diferente', nao_veio_na_nota: 'não veio na nota' }[item.almoxMotivo] || 'divergência'} - resolver
+                                    </button>
+                                )}
+                                {item.almox && item.almoxPendente && item.almoxPendente !== 'travado' && (
                                     <button
                                         className="primary"
                                         onClick={() => continuarAlmox(item)}
@@ -758,7 +766,7 @@ export default function NfImportacao() {
                         <>
                             <div className="card" style={{ background: fluxoAlmox.divergente ? 'var(--danger-bg)' : 'var(--success-bg)' }}>
                                 <p style={{ fontSize: 14, fontWeight: 700, color: fluxoAlmox.divergente ? 'var(--danger-text)' : 'var(--success-text)' }}>
-                                    {fluxoAlmox.divergente ? 'Item com peça diferente' : 'Item concluído: recebido, conferido e guardado'}
+                                    {fluxoAlmox.divergente ? 'Item travado até resolver' : 'Item concluído: recebido, conferido e guardado'}
                                 </p>
                                 {(fluxoAlmox.avisos || []).map((a, i) => (
                                     <p key={i} style={{ fontSize: 12, color: fluxoAlmox.divergente ? 'var(--danger-text)' : 'var(--success-text)' }}>{a}</p>

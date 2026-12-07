@@ -35,6 +35,8 @@ function redimensionar(arquivo, max, qualidade) {
     });
 }
 
+const MOTIVOS = { quantidade: 'Quantidade diferente', modelo: 'Modelo diferente', nao_veio_na_nota: 'Não veio na nota' };
+
 const cacheImg = new Map(); // caminho -> objectURL | null
 
 function ImagemAuth({ caminho, alt, style, onClick, vazio }) {
@@ -81,7 +83,7 @@ function Selo({ situacao }) {
                 color: div ? 'var(--danger-text)' : ok ? 'var(--success-text)' : 'var(--warning-text)',
             }}
         >
-            {div ? 'Peça diferente' : ok ? 'Conferido' : 'Aguardando conferência'}
+            {div ? 'Travado' : ok ? 'Conferido' : 'Aguardando conferência'}
         </span>
     );
 }
@@ -96,16 +98,22 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
     const [enviando, setEnviando] = useState(false);
     const [salvando, setSalvando] = useState(null);
     const [ampliada, setAmpliada] = useState(null);
+    const [tudoCerto, setTudoCerto] = useState(null); // true | false | null
+    const [motivo, setMotivo] = useState(null);
+    const [obsResolver, setObsResolver] = useState('');
+    const [recarga, setRecarga] = useState(0);
     const inputRef = useRef(null);
 
     useEffect(() => {
         let vivo = true;
         setErro(null);
+        setTudoCerto(null);
+        setMotivo(null);
         api.get(`/almox-vertical/conferencia/${nfItemId}`)
             .then((r) => { if (vivo) { setAberto(r); setObs(r.observacao || ''); } })
             .catch((e) => { if (vivo) setErro(e.message); });
         return () => { vivo = false; };
-    }, [nfItemId]);
+    }, [nfItemId, recarga]);
 
     async function aoEscolherFoto(ev) {
         const arquivo = ev.target.files?.[0];
@@ -139,6 +147,10 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
             setErro('Tire pelo menos uma foto da peça antes.');
             return;
         }
+        if (situacao === 'divergente' && !motivo) {
+            setErro('Escolha o problema.');
+            return;
+        }
         if (situacao === 'divergente' && !obs.trim()) {
             setErro('Escreva o que está diferente.');
             return;
@@ -146,8 +158,27 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
         setSalvando(situacao);
         setErro(null);
         try {
-            const r = await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}`, { situacao, observacao: obs.trim() });
+            const r = await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}`, { situacao, motivo, observacao: obs.trim() });
             onConcluido && onConcluido(situacao, { ...r, sku: aberto.sku, lotesItem: aberto.lotes });
+        } catch (e) {
+            setErro(e.message);
+        } finally {
+            setSalvando(null);
+        }
+    }
+
+    async function resolver() {
+        if (!obsResolver.trim()) {
+            setErro('Escreva como foi resolvido.');
+            return;
+        }
+        setSalvando('resolver');
+        setErro(null);
+        try {
+            await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}/resolver`, { observacao: obsResolver.trim() });
+            setObsResolver('');
+            setObs('');
+            setRecarga((n) => n + 1);
         } catch (e) {
             setErro(e.message);
         } finally {
@@ -232,22 +263,79 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
                     </div>
                 )}
 
-                {pendente && (
-                    <>
-                        <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Observação (obrigatória se for peça diferente)</label>
+                {aberto.situacao === 'divergente' && (
+                    <div className="card" style={{ background: 'var(--danger-bg)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <p style={{ fontSize: 14, fontWeight: 700, color: 'var(--danger-text)' }}>
+                            Item travado: {MOTIVOS[aberto.motivo] || 'divergência'}
+                        </p>
+                        {aberto.observacao && <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>{aberto.observacao}</p>}
+                        <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>As caixas não podem ser guardadas até resolver. Depois de resolvido, confira de novo.</p>
                         <textarea
                             rows={2}
-                            value={obs}
-                            onChange={(e) => setObs(e.target.value)}
-                            placeholder="Ex.: peça diferente da foto, caixa amassada, quantidade menor…"
+                            value={obsResolver}
+                            onChange={(e) => setObsResolver(e.target.value)}
+                            placeholder="Como foi resolvido? Ex.: fornecedor avisado, nota corrigida, peças devolvidas…"
                             style={{ width: '100%', fontSize: 14 }}
                         />
-                        <button className="primary" disabled={!!salvando || enviando} onClick={() => decidir('conferido')}>
-                            {salvando === 'conferido' ? 'Gravando…' : '✓ Confere com o catálogo'}
+                        <button className="primary" disabled={!!salvando} onClick={resolver}>
+                            {salvando === 'resolver' ? 'Gravando…' : 'Resolvido - conferir de novo'}
                         </button>
-                        <button disabled={!!salvando || enviando} onClick={() => decidir('divergente')} style={{ color: 'var(--danger-text)' }}>
-                            {salvando === 'divergente' ? 'Gravando…' : '⚠ Peça diferente'}
-                        </button>
+                    </div>
+                )}
+
+                {aberto.situacao === 'aguardando_conferencia' && (
+                    <>
+                        <p style={{ fontSize: 15, fontWeight: 700, textAlign: 'center', marginTop: 4 }}>Veio tudo certo?</p>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                            <button
+                                className={tudoCerto === true ? 'primary' : ''}
+                                disabled={!!salvando || enviando}
+                                onClick={() => { setTudoCerto(true); setMotivo(null); setErro(null); }}
+                            >
+                                ✓ Sim
+                            </button>
+                            <button
+                                disabled={!!salvando || enviando}
+                                onClick={() => { setTudoCerto(false); setErro(null); }}
+                                style={tudoCerto === false ? { background: 'var(--danger-bg)', color: 'var(--danger-text)', borderColor: 'var(--danger-text)' } : { color: 'var(--danger-text)' }}
+                            >
+                                ✗ Não
+                            </button>
+                        </div>
+
+                        {tudoCerto === true && (
+                            <button className="primary" disabled={!!salvando || enviando} onClick={() => decidir('conferido')}>
+                                {salvando === 'conferido' ? 'Gravando…' : 'Confirmar e seguir para guardar'}
+                            </button>
+                        )}
+
+                        {tudoCerto === false && (
+                            <>
+                                <p style={{ fontSize: 13, fontWeight: 600 }}>Qual o problema?</p>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                    {Object.entries(MOTIVOS).map(([k, rot]) => (
+                                        <button
+                                            key={k}
+                                            onClick={() => { setMotivo(k); setErro(null); }}
+                                            style={motivo === k ? { background: 'var(--danger-bg)', color: 'var(--danger-text)', borderColor: 'var(--danger-text)', fontWeight: 700 } : {}}
+                                        >
+                                            {rot}
+                                        </button>
+                                    ))}
+                                </div>
+                                <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Observação (obrigatória)</label>
+                                <textarea
+                                    rows={2}
+                                    value={obs}
+                                    onChange={(e) => setObs(e.target.value)}
+                                    placeholder={motivo === 'quantidade' ? 'Ex.: chegaram 5 unidades a mais' : motivo === 'modelo' ? 'Ex.: veio outro modelo / cor' : 'Ex.: peça chegou mas não consta na nota'}
+                                    style={{ width: '100%', fontSize: 14 }}
+                                />
+                                <button disabled={!!salvando || enviando || !motivo} onClick={() => decidir('divergente')} style={{ color: 'var(--danger-text)', fontWeight: 700 }}>
+                                    {salvando === 'divergente' ? 'Gravando…' : 'Registrar problema e travar o item'}
+                                </button>
+                            </>
+                        )}
                     </>
                 )}
                 {erro && <p style={{ fontSize: 13, color: 'var(--danger-text)' }}>{erro}</p>}

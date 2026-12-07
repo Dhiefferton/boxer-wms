@@ -378,7 +378,9 @@ router.get('/:id/itens', async (req, res) => {
                 await client.query('SAVEPOINT almox_pend');
                 const pend = await client.query(
                     `SELECT nf_item_id,
-                            count(*) FILTER (WHERE status IN ('aguardando_conferencia','divergente'))::int AS conferir,
+                            count(*) FILTER (WHERE status = 'aguardando_conferencia')::int AS conferir,
+                            count(*) FILTER (WHERE status = 'divergente')::int AS travado,
+                            max(conferencia ->> 'motivo') FILTER (WHERE status = 'divergente') AS motivo,
                             count(*) FILTER (WHERE status = 'conferido' AND endereco_id IS NULL AND quantidade > 0)::int AS guardar
                        FROM almox_lotes WHERE nf_item_id = ANY($1) GROUP BY nf_item_id`,
                     [idsAlmox]
@@ -386,7 +388,8 @@ router.get('/:id/itens', async (req, res) => {
                 const porItem = new Map(pend.rows.map((r) => [String(r.nf_item_id), r]));
                 for (const it of itensFormatados) {
                     const r = porItem.get(String(it.id));
-                    if (r) it.almoxPendente = r.conferir > 0 ? 'conferir' : r.guardar > 0 ? 'guardar' : null;
+                    if (r) it.almoxPendente = r.travado > 0 ? 'travado' : r.conferir > 0 ? 'conferir' : r.guardar > 0 ? 'guardar' : null;
+                    if (r && r.travado) it.almoxMotivo = r.motivo || null;
                     if (r && r.guardar) it.almoxGuardar = r.guardar;
                 }
             } catch (e) {

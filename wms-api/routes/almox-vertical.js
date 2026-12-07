@@ -110,6 +110,7 @@ router.get('/lotes', async (req, res) => {
 //   divergente -> lote bloqueado; pode ser conferido de novo depois
 // =====================================================================
 const SITUACOES_PENDENTES = ['aguardando_conferencia', 'divergente'];
+const MOTIVOS_DIVERGENCIA = { quantidade: 'Quantidade diferente', modelo: 'Modelo diferente', nao_veio_na_nota: 'Não veio na nota' };
 
 function decodificarDataUrl(valor) {
     const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(String(valor || ''));
@@ -140,6 +141,7 @@ async function resumoItem(nfItemId) {
             ? 'divergente'
             : pendentes.length > 0 ? 'aguardando_conferencia' : 'conferido',
         observacao: ultimaConf?.observacao || '',
+        motivo: ultimaConf?.motivo || null,
         lotes: lotes.rows.map((l) => ({ id: l.id, codigo: l.codigo, quantidade: Number(l.quantidade_inicial), status: l.status })),
         fotos: fotos.rows.map((f) => Number(f.id)),
     };
@@ -291,6 +293,9 @@ router.post('/conferencia/:nfItemId', async (req, res) => {
     const situacao = req.body?.situacao;
     const observacao = String(req.body?.observacao || '').trim();
     if (!['conferido', 'divergente'].includes(situacao)) return res.status(400).json({ erro: 'Situação inválida' });
+    // Veio tudo certo? Não -> motivo obrigatório e o item fica TRAVADO até alguém resolver (07/12/2026)
+    const motivo = situacao === 'divergente' ? String(req.body?.motivo || '').trim() : null;
+    if (situacao === 'divergente' && !MOTIVOS_DIVERGENCIA[motivo]) return res.status(400).json({ erro: 'Escolha o problema: quantidade, modelo diferente ou não veio na nota' });
     if (situacao === 'divergente' && !observacao) return res.status(400).json({ erro: 'Escreva o que está diferente' });
     await garantirAlmoxVertical();
     const client = await pool.connect();
@@ -304,6 +309,7 @@ router.post('/conferencia/:nfItemId', async (req, res) => {
         const operador = req.usuario?.nome || null;
         const conferencia = {
             situacao,
+            motivo,
             observacao: observacao || null,
             operador,
             em: new Date().toISOString(),
@@ -311,18 +317,19 @@ router.post('/conferencia/:nfItemId', async (req, res) => {
         };
         const atualizados = await client.query(
             `UPDATE almox_lotes SET status = $2, conferencia = $3
-              WHERE nf_item_id = $1 AND status = ANY($4)
+              WHERE nf_item_id = $1 AND status = 'aguardando_conferencia'
               RETURNING id`,
-            [req.params.nfItemId, situacao, conferencia, SITUACOES_PENDENTES]
+            [req.params.nfItemId, situacao, conferencia]
         );
         if (atualizados.rowCount === 0) {
             await client.query('ROLLBACK');
-            return res.status(400).json({ erro: 'Nenhuma caixa desse item está aguardando conferência' });
+            const trav = await pool.query(`SELECT 1 FROM almox_lotes WHERE nf_item_id = $1 AND status = 'divergente' LIMIT 1`, [req.params.nfItemId]);
+            return res.status(400).json({ erro: trav.rowCount ? 'Item travado por divergência - resolva antes de conferir de novo' : 'Nenhuma caixa desse item está aguardando conferência' });
         }
         for (const l of atualizados.rows) {
             await client.query(
                 `INSERT INTO almox_lote_movimentos (lote_id, tipo, observacao, operador) VALUES ($1, $2, $3, $4)`,
-                [l.id, situacao === 'conferido' ? 'conferencia' : 'conferencia_divergente', observacao || null, operador]
+                [l.id, situacao === 'conferido' ? 'conferencia' : 'conferencia_divergente', motivo ? `${MOTIVOS_DIVERGENCIA[motivo]}: ${observacao}` : observacao || null, operador]
             );
         }
         await client.query('COMMIT');
@@ -336,6 +343,43 @@ router.post('/conferencia/:nfItemId', async (req, res) => {
     }
 });
 
+
+// POST /almox-vertical/conferencia/:nfItemId/resolver { observacao }
+// Destrava o item com divergência (07/12/2026): o colaborador escreve o que foi feito
+// (ex.: fornecedor avisado, nota corrigida) e as caixas voltam para "aguardando conferência",
+// para conferir de novo (Veio tudo certo? Sim).
+router.post('/conferencia/:nfItemId/resolver', async (req, res) => {
+    const observacao = String(req.body?.observacao || '').trim();
+    if (!observacao) return res.status(400).json({ erro: 'Escreva como foi resolvido' });
+    await garantirAlmoxVertical();
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const operador = req.usuario?.nome || null;
+        const r = await client.query(
+            `UPDATE almox_lotes
+                SET status = 'aguardando_conferencia',
+                    conferencia = COALESCE(conferencia, '{}'::jsonb) || jsonb_build_object('resolucao', jsonb_build_object('observacao', $2::text, 'operador', $3::text, 'em', now()))
+              WHERE nf_item_id = $1 AND status = 'divergente'
+              RETURNING id`,
+            [req.params.nfItemId, observacao, operador]
+        );
+        if (r.rowCount === 0) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Esse item não está travado' }); }
+        await client.query(
+            `INSERT INTO almox_lote_movimentos (lote_id, tipo, observacao, operador)
+             SELECT unnest($1::int[]), 'divergencia_resolvida', $2, $3`,
+            [r.rows.map((x) => x.id), observacao, operador]
+        );
+        await client.query('COMMIT');
+        res.json({ ok: true, lotes: r.rowCount });
+    } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.error(e);
+        res.status(500).json({ erro: 'Falha ao resolver a divergência' });
+    } finally {
+        client.release();
+    }
+});
 
 // =====================================================================
 // Etapa 4 (27/11/2026): GUARDAR NO VERTICAL, no coletor.
