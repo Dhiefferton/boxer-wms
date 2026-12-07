@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import BipagemInput from '../components/BipagemInput.jsx';
+import EtiquetasTermicas10x5 from '../components/EtiquetaTermica10x5.jsx';
 
 // ============================================================
 // Conferência do Almoxarifado vertical (etapa 3, 27/11/2026)
@@ -101,6 +102,9 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
     const [tudoCerto, setTudoCerto] = useState(null); // true | false | null
     const [motivo, setMotivo] = useState(null);
     const [obsResolver, setObsResolver] = useState('');
+    const [skuResolver, setSkuResolver] = useState('');
+    const [qtdResolver, setQtdResolver] = useState('');
+    const [resolvido, setResolvido] = useState(null); // { resumo, etiquetas }
     const [recarga, setRecarga] = useState(0);
     const inputRef = useRef(null);
 
@@ -168,15 +172,29 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
     }
 
     async function resolver() {
-        if (!obsResolver.trim()) {
-            setErro('Escreva como foi resolvido.');
-            return;
-        }
+        const m = aberto.motivo;
+        const pedeSku = m === 'modelo' || m === 'nao_veio_na_nota';
+        const pedeQtd = m === 'quantidade' || m === 'nao_veio_na_nota';
+        if (pedeSku && !skuResolver.trim()) { setErro('Informe o SKU que chegou.'); return; }
+        if (pedeQtd && !(Number(String(qtdResolver).replace(',', '.')) > 0)) { setErro('Informe a quantidade que chegou.'); return; }
+        if (!m && !obsResolver.trim()) { setErro('Escreva como foi resolvido.'); return; }
         setSalvando('resolver');
         setErro(null);
         try {
-            await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}/resolver`, { observacao: obsResolver.trim() });
+            const r = await api.post(`/almox-vertical/conferencia/${aberto.nfItemId}/resolver`, {
+                observacao: obsResolver.trim(),
+                sku: pedeSku ? skuResolver.trim() : undefined,
+                quantidade: pedeQtd ? Number(String(qtdResolver).replace(',', '.')) : undefined,
+            });
+            let etiquetas = [];
+            try {
+                const l = await api.get(`/almox-vertical/lotes?nfItemId=${encodeURIComponent(aberto.nfItemId)}`);
+                etiquetas = (l.lotes || []).map((x) => ({ tipo: 'lote', ...x }));
+            } catch (_) { etiquetas = []; }
+            setResolvido({ resumo: r.resumo, cancelados: r.cancelados || [], etiquetas });
             setObsResolver('');
+            setSkuResolver('');
+            setQtdResolver('');
             setObs('');
             setRecarga((n) => n + 1);
         } catch (e) {
@@ -269,17 +287,49 @@ export function ConferenciaItem({ nfItemId, onConcluido, onVoltar, semVoltar }) 
                             Item travado: {MOTIVOS[aberto.motivo] || 'divergência'}
                         </p>
                         {aberto.observacao && <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>{aberto.observacao}</p>}
-                        <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>As caixas não podem ser guardadas até resolver. Depois de resolvido, confira de novo.</p>
+                        <p style={{ fontSize: 12, color: 'var(--danger-text)' }}>As caixas não podem ser guardadas até resolver. Acerte no Zen e informe aqui o que chegou: o WMS acerta o estoque dele.</p>
+                        {(aberto.motivo === 'modelo' || aberto.motivo === 'nao_veio_na_nota') && (
+                            <>
+                                <label style={{ fontSize: 12, color: 'var(--danger-text)' }}>SKU que chegou</label>
+                                <input type="text" value={skuResolver} onChange={(e) => setSkuResolver(e.target.value)} placeholder="Ex.: 701846" style={{ fontSize: 16 }} />
+                            </>
+                        )}
+                        {(aberto.motivo === 'quantidade' || aberto.motivo === 'nao_veio_na_nota') && (
+                            <>
+                                <label style={{ fontSize: 12, color: 'var(--danger-text)' }}>
+                                    Quantidade certa que chegou {aberto.motivo === 'quantidade' ? `(hoje: ${aberto.lotes.reduce((a, l) => a + l.quantidade, 0)})` : ''}
+                                </label>
+                                <input type="number" inputMode="decimal" min="0" value={qtdResolver} onChange={(e) => setQtdResolver(e.target.value)} style={{ fontSize: 16 }} />
+                            </>
+                        )}
                         <textarea
                             rows={2}
                             value={obsResolver}
                             onChange={(e) => setObsResolver(e.target.value)}
-                            placeholder="Como foi resolvido? Ex.: fornecedor avisado, nota corrigida, peças devolvidas…"
+                            placeholder={aberto.motivo ? 'Observação (opcional)' : 'Como foi resolvido?'}
                             style={{ width: '100%', fontSize: 14 }}
                         />
                         <button className="primary" disabled={!!salvando} onClick={resolver}>
                             {salvando === 'resolver' ? 'Gravando…' : 'Resolvido - conferir de novo'}
                         </button>
+                    </div>
+                )}
+
+                {resolvido && (
+                    <div className="card" style={{ background: 'var(--success-bg)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <p style={{ fontSize: 13, fontWeight: 700, color: 'var(--success-text)' }}>
+                            Divergência resolvida{resolvido.resumo ? `: ${resolvido.resumo}` : ''}. Estoque do WMS acertado.
+                        </p>
+                        {resolvido.cancelados.length > 0 && (
+                            <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Caixa(s) cancelada(s): {resolvido.cancelados.join(', ')} - descarte a etiqueta.</p>
+                        )}
+                        {resolvido.etiquetas.length > 0 && (
+                            <>
+                                <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Reimprima as etiquetas das caixas (quantidade/SKU atualizados):</p>
+                                <EtiquetasTermicas10x5 etiquetas={resolvido.etiquetas} />
+                            </>
+                        )}
+                        <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Agora confira de novo.</p>
                     </div>
                 )}
 

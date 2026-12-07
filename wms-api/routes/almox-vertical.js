@@ -76,7 +76,7 @@ router.get('/lotes', async (req, res) => {
         if (!nfItemId) return res.status(400).json({ erro: 'Informe nfItemId' });
         const { rows } = await pool.query(
             `SELECT id, codigo, sku, descricao, quantidade_inicial, quantidade, to_char(data_entrada, 'YYYY-MM-DD') AS data_entrada, nf_numero, status
-               FROM almox_lotes WHERE nf_item_id = $1 ORDER BY id`,
+               FROM almox_lotes WHERE nf_item_id = $1 AND status <> 'cancelado' ORDER BY id`,
             [nfItemId]
         );
         res.json({
@@ -123,7 +123,7 @@ async function resumoItem(nfItemId) {
     const lotes = await pool.query(
         `SELECT id, codigo, sku, descricao, quantidade_inicial, status, nf_numero,
                 to_char(data_entrada, 'YYYY-MM-DD') AS data_entrada, conferencia
-           FROM almox_lotes WHERE nf_item_id = $1 ORDER BY id`,
+           FROM almox_lotes WHERE nf_item_id = $1 AND status <> 'cancelado' ORDER BY id`,
         [nfItemId]
     );
     if (lotes.rowCount === 0) return null;
@@ -344,34 +344,101 @@ router.post('/conferencia/:nfItemId', async (req, res) => {
 });
 
 
-// POST /almox-vertical/conferencia/:nfItemId/resolver { observacao }
-// Destrava o item com divergência (07/12/2026): o colaborador escreve o que foi feito
-// (ex.: fornecedor avisado, nota corrigida) e as caixas voltam para "aguardando conferência",
-// para conferir de novo (Veio tudo certo? Sim).
+// POST /almox-vertical/conferencia/:nfItemId/resolver { observacao, quantidade?, sku? }
+// Destrava o item com divergência (07/12/2026). O colaborador informa o que chegou de verdade
+// (o Zen ele mesmo já acertou) e o WMS acerta só o estoque do WMS (as caixas/lotes):
+//   quantidade        -> quantidade certa que chegou (total do item)
+//   modelo            -> SKU que chegou
+//   nao_veio_na_nota  -> SKU e quantidade que chegaram
+// Diferença de quantidade vai para a última caixa (a mais nova); se diminuir mais do que ela tem,
+// segue para a anterior, e caixa que zera fica 'cancelado'. Depois as caixas voltam para
+// "aguardando conferência" para conferir de novo (Veio tudo certo? Sim).
 router.post('/conferencia/:nfItemId/resolver', async (req, res) => {
     const observacao = String(req.body?.observacao || '').trim();
-    if (!observacao) return res.status(400).json({ erro: 'Escreva como foi resolvido' });
     await garantirAlmoxVertical();
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
+        const lotes = await client.query(
+            `SELECT id, codigo, sku, quantidade, quantidade_inicial, conferencia
+               FROM almox_lotes WHERE nf_item_id = $1 AND status = 'divergente' ORDER BY id FOR UPDATE`,
+            [req.params.nfItemId]
+        );
+        if (lotes.rowCount === 0) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Esse item não está travado' }); }
+        const motivo = lotes.rows.map((l) => l.conferencia?.motivo).find(Boolean) || null;
+        const precisaSku = motivo === 'modelo' || motivo === 'nao_veio_na_nota';
+        const precisaQtd = motivo === 'quantidade' || motivo === 'nao_veio_na_nota';
+        const skuNovo = String(req.body?.sku || '').trim();
+        const qtdNova = Number(String(req.body?.quantidade ?? '').replace(',', '.'));
+        if (precisaSku && !skuNovo) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Informe o SKU que chegou' }); }
+        if (precisaQtd && !(qtdNova > 0)) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Informe a quantidade que chegou' }); }
+        if (!motivo && !observacao) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Escreva como foi resolvido' }); }
+
         const operador = req.usuario?.nome || null;
+        const detalhes = [];
+        // SKU que chegou (modelo diferente / não veio na nota)
+        if (precisaSku) {
+            const p = await client.query(`SELECT id, sku, descricao, ativo FROM produtos WHERE upper(trim(sku)) = upper($1) LIMIT 1`, [skuNovo]);
+            if (p.rowCount === 0 || p.rows[0].ativo === false) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ erro: `SKU ${skuNovo} não está cadastrado (ou está excluído) no WMS - cadastre antes de resolver` });
+            }
+            const pr = p.rows[0];
+            await client.query(`UPDATE almox_lotes SET sku = $2, descricao = $3, produto_id = $4 WHERE id = ANY($1)`,
+                [lotes.rows.map((l) => l.id), pr.sku, pr.descricao, pr.id]);
+            detalhes.push(`SKU ${lotes.rows[0].sku} -> ${pr.sku}`);
+        }
+        // Quantidade certa (total do item)
+        let diferenca = 0;
+        if (precisaQtd) {
+            const total = lotes.rows.reduce((a, l) => a + Number(l.quantidade), 0);
+            diferenca = qtdNova - total;
+            if (diferenca !== 0) {
+                const ordem = [...lotes.rows].reverse(); // última caixa primeiro
+                if (diferenca > 0) {
+                    const l = ordem[0];
+                    await client.query(`UPDATE almox_lotes SET quantidade = quantidade + $2, quantidade_inicial = quantidade_inicial + $2 WHERE id = $1`, [l.id, diferenca]);
+                } else {
+                    let falta = -diferenca;
+                    for (const l of ordem) {
+                        if (falta <= 0) break;
+                        const tira = Math.min(falta, Number(l.quantidade));
+                        const fica = Number(l.quantidade) - tira;
+                        await client.query(
+                            `UPDATE almox_lotes SET quantidade = $2::numeric, quantidade_inicial = $2::numeric, status = CASE WHEN $2::numeric = 0 THEN 'cancelado' ELSE status END WHERE id = $1`,
+                            [l.id, fica]);
+                        falta -= tira;
+                    }
+                }
+                // o recebido do item da NF acompanha (sem passar de zero)
+                await client.query(
+                    `UPDATE nf_importacao_itens SET quantidade_recebida = GREATEST(0, quantidade_recebida + $2), atualizado_em = now() WHERE id = $1`,
+                    [req.params.nfItemId, diferenca]);
+            }
+            detalhes.push(`quantidade ${total} -> ${qtdNova}`);
+        }
+        const texto = [MOTIVOS_DIVERGENCIA[motivo] || 'Divergência', detalhes.join(', '), observacao].filter(Boolean).join(' · ');
         const r = await client.query(
             `UPDATE almox_lotes
-                SET status = 'aguardando_conferencia',
-                    conferencia = COALESCE(conferencia, '{}'::jsonb) || jsonb_build_object('resolucao', jsonb_build_object('observacao', $2::text, 'operador', $3::text, 'em', now()))
-              WHERE nf_item_id = $1 AND status = 'divergente'
-              RETURNING id`,
-            [req.params.nfItemId, observacao, operador]
+                SET status = CASE WHEN status = 'cancelado' THEN status ELSE 'aguardando_conferencia' END,
+                    conferencia = COALESCE(conferencia, '{}'::jsonb) || jsonb_build_object('resolucao', jsonb_build_object(
+                        'observacao', $2::text, 'operador', $3::text, 'em', now(), 'sku', $4::text, 'quantidade', $5::numeric))
+              WHERE id = ANY($1)
+              RETURNING id, codigo, status, quantidade, sku`,
+            [lotes.rows.map((l) => l.id), texto, operador, precisaSku ? skuNovo : null, precisaQtd ? qtdNova : null]
         );
-        if (r.rowCount === 0) { await client.query('ROLLBACK'); return res.status(400).json({ erro: 'Esse item não está travado' }); }
         await client.query(
-            `INSERT INTO almox_lote_movimentos (lote_id, tipo, observacao, operador)
-             SELECT unnest($1::int[]), 'divergencia_resolvida', $2, $3`,
-            [r.rows.map((x) => x.id), observacao, operador]
+            `INSERT INTO almox_lote_movimentos (lote_id, tipo, quantidade, observacao, operador)
+             SELECT unnest($1::int[]), 'divergencia_resolvida', $2, $3, $4`,
+            [r.rows.map((x) => x.id), diferenca || null, texto, operador]
         );
         await client.query('COMMIT');
-        res.json({ ok: true, lotes: r.rowCount });
+        res.json({
+            ok: true,
+            resumo: detalhes.join(', ') || null,
+            lotes: r.rows.filter((x) => x.status !== 'cancelado').map((x) => ({ codigo: x.codigo, quantidade: Number(x.quantidade), sku: x.sku })),
+            cancelados: r.rows.filter((x) => x.status === 'cancelado').map((x) => x.codigo),
+        });
     } catch (e) {
         await client.query('ROLLBACK').catch(() => {});
         console.error(e);
