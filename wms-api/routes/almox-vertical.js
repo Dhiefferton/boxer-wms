@@ -406,9 +406,19 @@ router.get('/guardar/:lote', async (req, res) => {
         if (l.status === 'aguardando_conferencia') return res.status(400).json({ erro: `Lote ${l.codigo} ainda não foi conferido - confira antes de guardar` });
         if (l.status === 'divergente') return res.status(400).json({ erro: `Lote ${l.codigo} foi marcado como peça diferente - não pode ir para o vertical` });
         const sugestoes = await sugerirPosicoes(l.sku, l.endereco_id);
+        // Caixa bin do SKU (para a opção de guardar direto na caixa bin)
+        let bin = null;
+        try {
+            await garantirEtiquetaMestre();
+            const b = await pool.query(
+                `SELECT COALESCE(em.quantidade, 0) AS saldo, em.codigo AS etiqueta, to_jsonb(p) ->> 'endereco_picking' AS endereco
+                   FROM produtos p LEFT JOIN etiquetas_mestre em ON em.produto_id = p.id WHERE p.sku = $1`, [l.sku]);
+            if (b.rowCount) bin = { etiqueta: b.rows[0].etiqueta || codigoMestre(l.sku), endereco: b.rows[0].endereco || null, saldo: Number(b.rows[0].saldo) };
+        } catch (_) { bin = null; }
         res.json({
             lote: { codigo: l.codigo, sku: l.sku, descricao: l.descricao, quantidade: Number(l.quantidade), dataEntrada: l.data_entrada, endereco: l.endereco },
             sugestoes,
+            bin,
         });
     } catch (e) {
         console.error(e);
@@ -470,6 +480,63 @@ router.post('/guardar', async (req, res) => {
         await client.query('ROLLBACK').catch(() => {});
         console.error(err);
         res.status(500).json({ erro: 'Falha ao guardar o lote' });
+    } finally {
+        client.release();
+    }
+});
+
+// POST /almox-vertical/guardar-bin { lote, quantidade }
+// Guardar direto na caixa bin (07/12/2026, pedido do Dhiefferton): na tela "Guardar
+// no vertical", o lote conferido pode ir inteiro ou em parte para a caixa bin
+// (etiqueta mestre M<sku>); o que sobrar continua no lote e vai para o vertical.
+// Lote zerado vira 'esgotado'. O Zen não é tocado (igual à reposição).
+router.post('/guardar-bin', async (req, res) => {
+    const codigo = normalizarCodigoLote(req.body?.lote);
+    const quantidade = Number(req.body?.quantidade);
+    if (!codigo) return res.status(400).json({ erro: 'Bipe a etiqueta do lote' });
+    if (!Number.isFinite(quantidade) || quantidade <= 0) return res.status(400).json({ erro: 'Informe a quantidade para a caixa bin' });
+    await garantirAlmoxVertical();
+    await garantirEtiquetaMestre();
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const r = await client.query(
+            `SELECT l.id, l.codigo, l.sku, l.quantidade, l.status, l.produto_id, l.endereco_id, e.codigo AS endereco
+               FROM almox_lotes l LEFT JOIN almox_enderecos e ON e.id = l.endereco_id
+              WHERE upper(l.codigo) = $1 FOR UPDATE OF l`, [codigo]);
+        if (r.rowCount === 0) { await client.query('ROLLBACK'); return res.status(404).json({ erro: `Lote ${codigo} não encontrado` }); }
+        const l = r.rows[0];
+        if (!['conferido', 'guardado'].includes(l.status)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ erro: l.status === 'aguardando_conferencia' ? `Lote ${l.codigo} ainda não foi conferido` : `Lote ${l.codigo} não pode ir para a caixa bin (situação: ${l.status})` });
+        }
+        if (quantidade > Number(l.quantidade)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ erro: `O lote ${l.codigo} só tem ${Number(l.quantidade)}` });
+        }
+        let produtoId = l.produto_id;
+        if (!produtoId) produtoId = (await client.query(`SELECT id FROM produtos WHERE sku = $1`, [l.sku])).rows[0]?.id;
+        if (!produtoId) { await client.query('ROLLBACK'); return res.status(404).json({ erro: `Produto ${l.sku} não cadastrado no WMS` }); }
+        const operador = req.usuario?.nome || null;
+        const saldoLote = Number(l.quantidade) - quantidade;
+        await client.query(
+            `UPDATE almox_lotes SET quantidade = $2::numeric, status = CASE WHEN $2::numeric = 0 THEN 'esgotado' ELSE status END WHERE id = $1`,
+            [l.id, saldoLote]);
+        await client.query(
+            `INSERT INTO almox_lote_movimentos (lote_id, tipo, quantidade, observacao, operador)
+             VALUES ($1, 'guardar_bin', $2, $3, $4)`,
+            [l.id, -quantidade, `direto para ${codigoMestre(l.sku)}${l.endereco ? ` (de ${l.endereco})` : ''}`, operador]);
+        const mov = await movimentarEtiquetaMestre(client, {
+            produtoId, sku: l.sku, delta: quantidade, tipo: 'guardar_bin_almox',
+            observacao: `Lote ${l.codigo} guardado direto na caixa bin`, operador, origemTipo: 'almox_lote',
+        });
+        await client.query('COMMIT');
+        const sugestoes = saldoLote > 0 && !l.endereco_id ? await sugerirPosicoes(l.sku, null) : [];
+        res.json({ ok: true, lote: l.codigo, saldoLote, esgotado: saldoLote === 0, etiqueta: mov.codigo, saldoBin: mov.saldo, endereco: l.endereco || null, sugestoes });
+    } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.error(e);
+        res.status(e.status || 500).json({ erro: e.status ? e.message : 'Falha ao guardar na caixa bin' });
     } finally {
         client.release();
     }

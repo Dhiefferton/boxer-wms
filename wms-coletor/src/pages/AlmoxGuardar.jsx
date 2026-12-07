@@ -9,6 +9,8 @@ import BipagemInput from '../components/BipagemInput.jsx';
 // 2) o sistema sugere a posição (mesmo SKU > pallet misto com espaço > vazia)
 // 3) bipa a etiqueta da posição (R8-A-A1...) para confirmar
 // Lote já guardado bipado aqui = mudar de posição.
+// 07/12/2026: opção de guardar direto na caixa bin (lote inteiro ou parte);
+// o que sobrar do lote segue para o vertical (bipa a posição).
 // ============================================================
 export default function AlmoxGuardar() {
     const navigate = useNavigate();
@@ -17,6 +19,7 @@ export default function AlmoxGuardar() {
     const [erro, setErro] = useState(null);
     const [aviso, setAviso] = useState(null);
     const [gravando, setGravando] = useState(false);
+    const [qtdBin, setQtdBin] = useState('');
 
     async function carregar() {
         try {
@@ -36,6 +39,7 @@ export default function AlmoxGuardar() {
         try {
             const r = await api.get(`/almox-vertical/guardar/${encodeURIComponent(codigo.trim())}`);
             setAtual(r);
+            setQtdBin('');
         } catch (e) {
             setErro(e.message);
         }
@@ -61,6 +65,34 @@ export default function AlmoxGuardar() {
             });
             setAtual(null);
             carregar();
+        } catch (e) {
+            setErro(e.message);
+        } finally {
+            setGravando(false);
+        }
+    }
+
+    async function guardarNaBin(inteiro) {
+        if (!atual || gravando) return;
+        const q = inteiro ? atual.lote.quantidade : Number(String(qtdBin).replace(',', '.'));
+        if (!q || q <= 0) { setErro('Informe a quantidade para a caixa bin'); return; }
+        if (q > atual.lote.quantidade) { setErro(`O lote só tem ${atual.lote.quantidade}`); return; }
+        setGravando(true);
+        setErro(null);
+        try {
+            const r = await api.post('/almox-vertical/guardar-bin', { lote: atual.lote.codigo, quantidade: q });
+            if (r.esgotado) {
+                setAviso({ texto: `${r.lote}: ${q} na caixa bin ${r.etiqueta} (saldo da caixa: ${r.saldoBin}). Lote todo guardado.` });
+                setAtual(null);
+                carregar();
+            } else {
+                setAviso({
+                    texto: `${q} na caixa bin ${r.etiqueta} (saldo da caixa: ${r.saldoBin}).`,
+                    alerta: r.endereco ? `Sobraram ${r.saldoLote} no lote, que continua em ${r.endereco}.` : `Sobraram ${r.saldoLote} no lote: guarde no vertical bipando a posição.`,
+                });
+                setAtual({ ...atual, lote: { ...atual.lote, quantidade: r.saldoLote }, sugestoes: r.endereco ? atual.sugestoes : r.sugestoes || atual.sugestoes, bin: { ...(atual.bin || {}), etiqueta: r.etiqueta, saldo: r.saldoBin } });
+                setQtdBin('');
+            }
         } catch (e) {
             setErro(e.message);
         } finally {
@@ -115,6 +147,33 @@ export default function AlmoxGuardar() {
                             {atual.lote.endereco ? ` · hoje em ${atual.lote.endereco} (vai mudar de posição)` : ''}
                         </p>
                     </div>
+
+                    <div className="card">
+                        <p style={{ fontSize: 13, fontWeight: 700 }}>Guardar na caixa bin</p>
+                        <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            {atual.bin?.etiqueta || `M${atual.lote.sku}`}
+                            {atual.bin?.endereco ? ` · ${atual.bin.endereco}` : ''} · saldo {atual.bin?.saldo ?? 0}
+                        </p>
+                        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                            <input
+                                type="number"
+                                inputMode="decimal"
+                                min="0"
+                                placeholder="Qtd"
+                                value={qtdBin}
+                                onChange={(e) => setQtdBin(e.target.value)}
+                                style={{ flex: 1, minWidth: 0, padding: '10px 12px', fontSize: 16, borderRadius: 10, border: '1px solid var(--border)' }}
+                            />
+                            <button disabled={gravando} onClick={() => guardarNaBin(false)} style={{ whiteSpace: 'nowrap' }}>
+                                Guardar parte
+                            </button>
+                        </div>
+                        <button className="primary" disabled={gravando} onClick={() => guardarNaBin(true)} style={{ width: '100%', marginTop: 8 }}>
+                            Lote inteiro na caixa bin ({atual.lote.quantidade})
+                        </button>
+                    </div>
+
+                    <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Ou guarde {atual.lote.endereco ? 'em outra posição' : 'no vertical'} (o lote inteiro ou o que sobrou):</p>
 
                     {atual.sugestoes.length > 0 ? (
                         <>
