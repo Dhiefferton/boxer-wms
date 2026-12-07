@@ -813,4 +813,164 @@ router.post('/reposicao', async (req, res) => {
     }
 });
 
+// =====================================================================
+// CONFERÊNCIAS DO ALMOXARIFADO (painel, 07/12/2026) - só leitura.
+// Lista as conferências feitas no Recebimento por NF do WMS e, junto, as feitas
+// na antiga tela Recebimento/Importação do Boxer Operações (buscadas lá).
+// =====================================================================
+function situacaoWms(statuses, temResolucao) {
+    if (statuses.includes('divergente')) return 'travado';
+    if (statuses.includes('aguardando_conferencia')) return 'aguardando';
+    return temResolucao ? 'resolvido' : 'conferido';
+}
+
+async function historicoOperacoes(de, ate) {
+    const base = String(process.env.BOXER_OPERACOES_API_URL || '').replace(/\/+$/, '');
+    const chave = process.env.BOXER_OPERACOES_API_KEY;
+    if (!base || !chave) return { itens: [], extras: [], erro: 'Operações não configurado' };
+    try {
+        const r = await fetch(`${base}/api/integracoes/wms/rec-imp?de=${encodeURIComponent(de)}&ate=${encodeURIComponent(ate)}`, {
+            headers: { Authorization: `Bearer ${chave}` }, signal: AbortSignal.timeout(20000),
+        });
+        if (!r.ok) return { itens: [], extras: [], erro: `Operações respondeu ${r.status}` };
+        return await r.json();
+    } catch (e) {
+        return { itens: [], extras: [], erro: e.message };
+    }
+}
+
+// GET /almox-vertical/conferencias?de=AAAA-MM-DD&ate=AAAA-MM-DD
+router.get('/conferencias', async (req, res) => {
+    try {
+        await garantirAlmoxVertical();
+        const hoje = new Date().toISOString().slice(0, 10);
+        const de = /^\d{4}-\d{2}-\d{2}$/.test(req.query.de || '') ? req.query.de : '2026-09-01';
+        const ate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.ate || '') ? req.query.ate : hoje;
+        const [wms, ops] = await Promise.all([
+            pool.query(
+                `SELECT l.nf_item_id, min(l.sku) AS sku, min(l.descricao) AS descricao, min(l.nf_numero) AS nf_numero,
+                        min(n.fornecedor) AS fornecedor,
+                        count(*) FILTER (WHERE l.status <> 'cancelado')::int AS caixas,
+                        sum(l.quantidade_inicial) FILTER (WHERE l.status <> 'cancelado') AS quantidade,
+                        array_agg(DISTINCT l.status) AS statuses,
+                        (array_agg(l.conferencia ORDER BY (l.conferencia ->> 'em') DESC NULLS LAST))[1] AS conferencia,
+                        bool_or(l.conferencia ? 'resolucao') AS tem_resolucao,
+                        max(l.criado_em) AS recebido_em,
+                        (SELECT count(*)::int FROM almox_conferencia_fotos f WHERE f.nf_item_id = l.nf_item_id) AS fotos
+                   FROM almox_lotes l LEFT JOIN notas_importacao n ON n.id = l.nota_importacao_id
+                  WHERE l.nf_item_id IS NOT NULL
+                  GROUP BY l.nf_item_id
+                 HAVING max(l.criado_em) >= $1::date AND max(l.criado_em) < ($2::date + 1)
+                  ORDER BY max(l.criado_em) DESC`,
+                [de, ate]
+            ),
+            historicoOperacoes(de, ate),
+        ]);
+        const linhas = wms.rows.map((r) => {
+            const c = r.conferencia || {};
+            return {
+                origem: 'WMS',
+                id: r.nf_item_id,
+                nf: r.nf_numero,
+                fornecedor: r.fornecedor,
+                sku: r.sku,
+                descricao: r.descricao,
+                quantidade: Number(r.quantidade || 0),
+                caixas: r.caixas,
+                situacao: situacaoWms(r.statuses || [], r.tem_resolucao),
+                motivo: c.motivo ? MOTIVOS_DIVERGENCIA[c.motivo] || c.motivo : null,
+                observacao: c.observacao || null,
+                resolucao: c.resolucao?.observacao || null,
+                operador: c.operador || null,
+                data: c.em || r.recebido_em,
+                fotos: r.fotos,
+            };
+        });
+        for (const i of ops.itens || []) {
+            linhas.push({
+                origem: 'Operações',
+                id: String(i.item_erp_id),
+                nf: i.numero || null,
+                fornecedor: i.fornecedor,
+                sku: i.sku,
+                descricao: i.descricao,
+                quantidade: Number(i.quantidade || 0),
+                caixas: null,
+                situacao: i.situacao === 'divergente' ? 'divergente' : i.situacao === 'conferido' ? 'conferido' : 'aguardando',
+                motivo: i.situacao === 'divergente' ? 'Divergente' : null,
+                observacao: i.observacao || null,
+                resolucao: null,
+                operador: i.usuario || null,
+                data: i.atualizado_em || i.primeira_foto || i.data_nota,
+                fotos: (i.fotos || []).length,
+                fotosIds: i.fotos || [],
+            });
+        }
+        for (const e of ops.extras || []) {
+            linhas.push({
+                origem: 'Operações', id: `extra-${e.id}`, nf: e.numero || null, fornecedor: e.fornecedor, sku: e.sku, descricao: e.descricao,
+                quantidade: Number(e.quantidade || 0), caixas: null, situacao: 'divergente', motivo: 'Peça a mais (não veio na nota)',
+                observacao: e.observacao || null, resolucao: null, operador: e.usuario || null, data: e.created_at, fotos: 0, fotosIds: [],
+            });
+        }
+        linhas.sort((a, b) => String(b.data || '').localeCompare(String(a.data || '')));
+        res.json({ linhas, avisoOperacoes: ops.erro || null });
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ erro: 'Falha ao listar as conferências' });
+    }
+});
+
+// GET /almox-vertical/conferencias/wms/:nfItemId - detalhe: caixas, fotos e histórico
+router.get('/conferencias/wms/:nfItemId', async (req, res) => {
+    try {
+        await garantirAlmoxVertical();
+        const id = req.params.nfItemId;
+        const [lotes, fotos, movs] = await Promise.all([
+            pool.query(
+                `SELECT l.id, l.codigo, l.sku, l.quantidade_inicial, l.quantidade, l.status, l.conferencia, e.codigo AS endereco
+                   FROM almox_lotes l LEFT JOIN almox_enderecos e ON e.id = l.endereco_id
+                  WHERE l.nf_item_id = $1 ORDER BY l.id`, [id]),
+            pool.query(`SELECT id, operador, criado_em FROM almox_conferencia_fotos WHERE nf_item_id = $1 ORDER BY id`, [id]).catch(() =>
+                pool.query(`SELECT id FROM almox_conferencia_fotos WHERE nf_item_id = $1 ORDER BY id`, [id])),
+            pool.query(
+                `SELECT m.tipo, m.quantidade, m.observacao, m.operador, m.criado_em, l.codigo
+                   FROM almox_lote_movimentos m JOIN almox_lotes l ON l.id = m.lote_id
+                  WHERE l.nf_item_id = $1 ORDER BY m.criado_em, m.id`, [id]),
+        ]);
+        if (lotes.rowCount === 0) return res.status(404).json({ erro: 'Item não encontrado' });
+        res.json({
+            lotes: lotes.rows.map((l) => ({ codigo: l.codigo, sku: l.sku, quantidade: Number(l.quantidade_inicial), saldo: Number(l.quantidade), status: l.status, endereco: l.endereco })),
+            fotos: fotos.rows.map((f) => Number(f.id)),
+            conferencias: lotes.rows.map((l) => l.conferencia).filter(Boolean)
+                .filter((c, i, a) => a.findIndex((x) => JSON.stringify(x) === JSON.stringify(c)) === i)
+                .map((c) => ({ ...c, motivo: c.motivo ? MOTIVOS_DIVERGENCIA[c.motivo] || c.motivo : null })),
+            historico: movs.rows.map((m) => ({ tipo: m.tipo, quantidade: m.quantidade == null ? null : Number(m.quantidade), observacao: m.observacao, operador: m.operador, em: m.criado_em, lote: m.codigo })),
+        });
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ erro: 'Falha ao abrir a conferência' });
+    }
+});
+
+// GET /almox-vertical/conferencias/operacoes-fotos/:id?tam=mini - foto da antiga tela do Operações
+router.get('/conferencias/operacoes-fotos/:id', async (req, res) => {
+    const base = String(process.env.BOXER_OPERACOES_API_URL || '').replace(/\/+$/, '');
+    const chave = process.env.BOXER_OPERACOES_API_KEY;
+    if (!base || !chave) return res.status(404).json({ erro: 'Operações não configurado' });
+    try {
+        const tam = req.query.tam === 'mini' ? '?tam=mini' : '';
+        const r = await fetch(`${base}/api/integracoes/wms/rec-imp/fotos/${Number(req.params.id) || 0}${tam}`, {
+            headers: { Authorization: `Bearer ${chave}` }, signal: AbortSignal.timeout(20000),
+        });
+        const tipo = String(r.headers.get('content-type') || '');
+        if (!r.ok || !tipo.startsWith('image/')) return res.status(404).json({ erro: 'Foto não encontrada' });
+        res.set('Content-Type', tipo.split(';')[0]);
+        res.set('Cache-Control', 'private, max-age=86400');
+        res.send(Buffer.from(await r.arrayBuffer()));
+    } catch (e) {
+        res.status(404).json({ erro: 'Foto não encontrada' });
+    }
+});
+
 module.exports = router;

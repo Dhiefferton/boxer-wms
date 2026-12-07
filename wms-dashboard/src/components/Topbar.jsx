@@ -4,6 +4,7 @@ import {
     Map, ClipboardList, ClipboardCheck, AlertTriangle, Package, PackagePlus, History, Cpu, Boxes, Settings, FileText,
     ChevronDown, Users, LogOut, Lock, Kanban, Sun, Moon, Menu, Building2, Mail, User, Layers, Workflow, Warehouse,
     BarChart3, Tag, ShieldCheck, Factory, Truck,
+    Camera,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext.jsx';
 import { useTema } from '../theme/TemaContext.jsx';
@@ -36,6 +37,7 @@ export const MENU = [
             { to: '/estoque-pulmao', label: 'Estoque Pulmão', Icone: Warehouse, permissao: 'dash.estoque_pulmao' },
             { to: '/ordens-producao', label: 'Ordens de produção', Icone: Factory, permissao: 'dash.ordens_producao' },
             { to: '/controle-lote', label: 'Controle de Lote', Icone: Layers, permissao: 'dash.controle_lote' },
+            { to: '/conferencias-almox', label: 'Conferências do almoxarifado', Icone: Camera, permissao: 'dash.conferencias_almox' },
         ],
     },
     {

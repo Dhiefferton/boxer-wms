@@ -17,6 +17,7 @@ export const PADRAO_PERMISSOES = {
     'dash.divergencias': ["conferente","picking","recebimento_reposicao","engenharia_produtos"],
     'dash.historico': ["conferente","picking","recebimento_reposicao","engenharia_produtos"],
     'dash.relatorios': ["conferente","picking","recebimento_reposicao","engenharia_produtos"],
+    'dash.conferencias_almox': ["conferente","picking","recebimento_reposicao","engenharia_produtos"],
     'dash.colaboradores': ["recebimento_reposicao"],
     'dash.perfis_fiscais': [],
     'dash.perfis_separacao': [],

@@ -46,7 +46,17 @@ async function requisitar(caminho, opcoes = {}) {
     return dados;
 }
 
+// Imagem protegida (fotos da conferência, catálogo): busca com o token e devolve um objectURL.
+async function imagem(caminho) {
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resposta = await fetch(`${BASE_URL}${caminho}`, { headers });
+    if (!resposta.ok) throw new Error(`Erro ${resposta.status}`);
+    return URL.createObjectURL(await resposta.blob());
+}
+
 export const api = {
+    imagem,
     get: (caminho) => requisitar(caminho),
     post: (caminho, body) => requisitar(caminho, { method: 'POST', body: JSON.stringify(body) }),
     put: (caminho, body) => requisitar(caminho, { method: 'PUT', body: JSON.stringify(body) }),

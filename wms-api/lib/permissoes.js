@@ -80,6 +80,7 @@ const CATALOGO = [
     tela('dash.divergencias', 'dashboard', 'Inventário', TODOS),
     tela('dash.historico', 'dashboard', 'Histórico', TODOS),
     tela('dash.relatorios', 'dashboard', 'Relatórios', TODOS),
+    tela('dash.conferencias_almox', 'dashboard', 'Conferências do almoxarifado (fotos e divergências)', TODOS),
     tela('dash.colaboradores', 'dashboard', 'Colaboradores', REC, 'Lista e cadastro de colaboradores.'),
     tela('dash.perfis_fiscais', 'dashboard', 'Perfis fiscais (Devolução)', ADM),
     tela('dash.perfis_separacao', 'dashboard', 'Perfis de separação', ADM),
@@ -126,9 +127,10 @@ const CATALOGO = [
     acao('mapa.remover_pallet', 'Mapa de ruas', 'Remover pallet de um endereço', OPERACAO, ['DELETE /enderecos/:id/pallet']),
     acao('almox.conferir', 'Almoxarifado vertical', 'Conferir lotes do almoxarifado (foto x catálogo)', REC, [
         'POST /almox-vertical/conferencia/:nfItemId', 'POST /almox-vertical/conferencia/:nfItemId/fotos', 'DELETE /almox-vertical/fotos/:id',
+        'POST /almox-vertical/conferencia/:nfItemId/resolver',
     ]),
     acao('baixa_requisicao.baixar', 'Almoxarifado vertical', 'Baixar itens de requisição na reserva semanal do Zen', REC, ['POST /baixa-requisicao/bipar', 'POST /baixa-requisicao/desfazer/:id']),
-    acao('almox.guardar', 'Almoxarifado vertical', 'Guardar e mudar lotes de posição no vertical do almoxarifado', REC, ['POST /almox-vertical/guardar']),
+    acao('almox.guardar', 'Almoxarifado vertical', 'Guardar e mudar lotes de posição no vertical do almoxarifado', REC, ['POST /almox-vertical/guardar', 'POST /almox-vertical/guardar-bin']),
     acao('almox.repor', 'Almoxarifado vertical', 'Repor caixa bin a partir do vertical do almoxarifado', REC, ['POST /almox-vertical/reposicao']),
 
     // Inventário
