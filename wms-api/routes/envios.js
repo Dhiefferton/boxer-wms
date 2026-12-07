@@ -114,6 +114,7 @@ function garantirEstrutura() {
                 lido_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual TEXT;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS reler_pendente BOOLEAN NOT NULL DEFAULT false;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS tipo_frete TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS perfil_fiscal TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS oculta_em TIMESTAMPTZ;
@@ -262,7 +263,7 @@ async function lerDetalheNota(nfId) {
 }
 
 // Grava várias notas de uma vez (1 comando só - antes era 1 por nota e a tela demorava)
-async function gravarNotas(lista, detalheLido) {
+async function gravarNotas(lista, detalheLido, substituirTransporte = false) {
     const dados = lista.filter((d) => d && d.nf_id);
     if (!dados.length) return;
     await pool.query(
@@ -276,8 +277,8 @@ async function gravarNotas(lista, detalheLido) {
          ON CONFLICT (nf_id) DO UPDATE SET numero = EXCLUDED.numero, serie = COALESCE(EXCLUDED.serie, notas_saida_envio.serie),
            data = COALESCE(EXCLUDED.data, notas_saida_envio.data), status = COALESCE(EXCLUDED.status, notas_saida_envio.status),
            tags = COALESCE(EXCLUDED.tags, notas_saida_envio.tags),
-           transportadora = COALESCE(EXCLUDED.transportadora, notas_saida_envio.transportadora),
-           tipo_frete = COALESCE(EXCLUDED.tipo_frete, notas_saida_envio.tipo_frete),
+           transportadora = CASE WHEN $3 THEN EXCLUDED.transportadora ELSE COALESCE(EXCLUDED.transportadora, notas_saida_envio.transportadora) END,
+           tipo_frete = CASE WHEN $3 THEN EXCLUDED.tipo_frete ELSE COALESCE(EXCLUDED.tipo_frete, notas_saida_envio.tipo_frete) END,
            perfil_fiscal = COALESCE(EXCLUDED.perfil_fiscal, notas_saida_envio.perfil_fiscal),
            cliente = COALESCE(EXCLUDED.cliente, notas_saida_envio.cliente),
            cidade = COALESCE(EXCLUDED.cidade, notas_saida_envio.cidade), uf = COALESCE(EXCLUDED.uf, notas_saida_envio.uf),
@@ -285,10 +286,10 @@ async function gravarNotas(lista, detalheLido) {
            peso_liquido = COALESCE(EXCLUDED.peso_liquido, notas_saida_envio.peso_liquido),
            peso_bruto = COALESCE(EXCLUDED.peso_bruto, notas_saida_envio.peso_bruto),
            valor = COALESCE(EXCLUDED.valor, notas_saida_envio.valor),
-           redespacho = COALESCE(EXCLUDED.redespacho, notas_saida_envio.redespacho),
+           redespacho = CASE WHEN $3 THEN EXCLUDED.redespacho ELSE COALESCE(EXCLUDED.redespacho, notas_saida_envio.redespacho) END,
            outgoing_list_id = COALESCE(EXCLUDED.outgoing_list_id, notas_saida_envio.outgoing_list_id),
            detalhe_lido = notas_saida_envio.detalhe_lido OR EXCLUDED.detalhe_lido, lido_em = NOW()`,
-        [JSON.stringify(dados), !!detalheLido]
+        [JSON.stringify(dados), !!detalheLido, !!substituirTransporte]
     );
 }
 async function gravarNota(d, detalheLido) { await gravarNotas([d], detalheLido); }
@@ -367,12 +368,13 @@ function sincronizarNotas({ forcar = false, orcamentoMs = 9000 } = {}) {
     return sincronizando;
 }
 
-// Notas disponíveis (fora de envio) com a transportadora final (da nota ou, sem ela, a da ordem no WMS)
+// Notas disponíveis (fora de envio) com a transportadora final: a da nota (ou a trocada à mão) — não usa a da ordem
 const SQL_NOTAS = `
     SELECT n.nf_id, n.numero AS nf_numero, n.serie AS nf_serie, n.data, n.status, n.tags, n.perfil_fiscal,
+           -- 07/12/2026 (pedido do Dhiefferton): a transportadora vem SÓ da nota (ou da troca manual), nunca da ordem
            COALESCE(NULLIF(TRIM(n.transportadora_manual), ''), NULLIF(TRIM(n.transportadora), ''),
                     CASE WHEN n.tipo_frete ~ '(RECIP|DESTIN|RECEIV)' THEN 'Próprio (cliente retira)' END,
-                    NULLIF(TRIM(p.transportadora_nome), ''), 'Sem transportadora') AS transportadora_nome,
+                    'Sem transportadora') AS transportadora_nome,
            n.tipo_frete,
            n.transportadora AS transportadora_nota, n.transportadora_manual,
            COALESCE(n.cliente, p.cliente_nome) AS cliente_nome, n.cidade, n.uf,
@@ -391,7 +393,7 @@ async function notasDisponiveis(ids = null) {
           ORDER BY n.data, n.numero`,
         [FATURADOS_DESDE, ids]
     );
-    // 02/12/2026: nota sem transportadora com frete por conta do EMITENTE não entra (nem pela transportadora da ordem)
+    // 02/12/2026: nota sem transportadora com frete por conta do EMITENTE não entra
     const emitenteSemTransp = (n) => !String(n.transportadora_manual || '').trim() && !String(n.transportadora_nota || '').trim()
         && /ISSUER|EMIT|SENDER/.test(String(n.tipo_frete || ''));
     return rows.filter((n) => !emitenteSemTransp(n) && !perfilFora(n.perfil_fiscal) && !STATUS_FORA.test(String(n.status || '')) && !MARKETPLACE.test(String(n.tags || ''))
@@ -453,6 +455,43 @@ router.get('/disponiveis', async (req, res) => {
     } catch (erro) {
         console.error('[envios] disponiveis:', erro);
         res.status(500).json({ erro: 'Falha ao listar as notas disponíveis.' });
+    }
+});
+
+// POST /envios/disponiveis/reler { iniciar?, dias? } — botão "Reler notas" (07/12/2026): lê de novo no Zen, nota por nota,
+// as notas da lista "Montar envio" (fora de envio, dos últimos `dias`, padrão 30) e grava o que está na nota AGORA
+// (transportadora, tipo de frete, redespacho - inclusive se ficou em branco). Em partes: chamar até faltam = 0.
+router.post('/disponiveis/reler', async (req, res) => {
+    try {
+        if (req.body?.iniciar) {
+            const dias = Math.min(Math.max(Number(req.body?.dias) || 30, 1), 120);
+            await pool.query(
+                `UPDATE notas_saida_envio n SET reler_pendente = true
+                  WHERE n.numero IS NOT NULL AND n.data >= GREATEST($1::date, CURRENT_DATE - $2::int)
+                    AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = n.nf_id)`, [FATURADOS_DESDE, dias]);
+        }
+        const fim = Date.now() + 8500;
+        const { rows: lote } = await pool.query(`SELECT nf_id FROM notas_saida_envio WHERE reler_pendente ORDER BY data DESC, nf_id DESC LIMIT 60`);
+        let i = 0;
+        const lidas = [], falhas = [], feitas = [];
+        const trabalhador = async () => {
+            while (i < lote.length && Date.now() < fim) {
+                const { nf_id: id } = lote[i];
+                i += 1;
+                try { const d = await lerDetalheNota(id); if (d) lidas.push({ ...extrairDadosNota(d), nf_id: id }); feitas.push(id); }
+                catch (e) { falhas.push(id); console.warn(`[envios] reler nota ${id}:`, e?.response?.status || e.message); }
+            }
+        };
+        await Promise.all([1, 2, 3, 4, 5, 6].map(trabalhador));
+        await gravarNotas(lidas, true, true);
+        // lidas e as que falharam saem da fila (falha não trava o botão; dá para reler de novo)
+        const ids = [...feitas, ...falhas];
+        if (ids.length) await pool.query(`UPDATE notas_saida_envio SET reler_pendente = false WHERE nf_id = ANY($1::bigint[])`, [ids]);
+        const { rows: [f] } = await pool.query(`SELECT COUNT(*)::int AS n FROM notas_saida_envio WHERE reler_pendente`);
+        res.json({ lidas: lidas.length, falhas: falhas.length, faltam: f.n });
+    } catch (erro) {
+        console.error('[envios] reler notas:', erro);
+        res.status(500).json({ erro: 'Falha ao reler as notas no Zen.' });
     }
 });
 

@@ -60,6 +60,28 @@ function MontarEnvio({ abrir, abas }) {
     }
     useEffect(() => { carregar(); }, []);
 
+    // Botão "Reler notas" (07/12/2026): lê de novo no Zen cada nota da lista e grava o que está nela agora
+    // (transportadora, tipo de frete, redespacho - inclusive se ficou em branco). Em partes, com andamento.
+    const [relendo, setRelendo] = useState(null);
+    async function relerNotas() {
+        setErro(null);
+        setRelendo({ lidas: 0, faltam: null });
+        try {
+            let r = await api.post('/envios/disponiveis/reler', { iniciar: true });
+            let total = r.lidas || 0;
+            for (let i = 0; i < 100 && r.faltam > 0; i++) {
+                setRelendo({ lidas: total, faltam: r.faltam });
+                r = await api.post('/envios/disponiveis/reler', {});
+                total += r.lidas || 0;
+            }
+            await carregar();
+        } catch (e) {
+            setErro(e.message);
+        } finally {
+            setRelendo(null);
+        }
+    }
+
     // Lista de transportadoras: carrega ao abrir a transferência (tenta de novo a cada abertura) e
     // junta com as da tela + Tekweld, para nunca ficar vazia (01/12/2026: aparecia vazia)
     function abrirTransferencia(ids) {
@@ -162,6 +184,11 @@ function MontarEnvio({ abrir, abas }) {
                     </select>
                 )}
                 <button onClick={() => carregar(true)} title="Buscar notas novas no Zen" disabled={atualizando}><RotateCw size={14} /></button>
+                <button onClick={relerNotas} disabled={!!relendo || atualizando} title="Ler de novo no Zen as notas desta lista (transportadora e frete como estão na nota agora)"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <FileSearch size={14} />
+                    {relendo ? `Relendo... ${relendo.lidas}${relendo.faltam != null ? ` (faltam ${relendo.faltam})` : ''}` : 'Reler notas'}
+                </button>
                 <button onClick={verOcultas} title="Notas tiradas da lista">{ocultas ? 'Fechar ocultas' : 'Notas ocultas'}</button>
                 {atualizando && ordens !== null && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Buscando notas novas no Zen...</span>}
             </div>
