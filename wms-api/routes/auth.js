@@ -11,9 +11,16 @@ const { infoAcessoParaFront } = require('../lib/permissoes');
 
 const router = express.Router();
 
+// 09/12/2026 (pedido do Dhiefferton): o login do WMS é SEMPRE pelo Boxer Operações (/auth/sso).
+// O login por e-mail/senha e a busca de nomes da tela de login antiga ficam desligados.
+// Para religar em emergência: variável WMS_LOGIN_SENHA_LIGADO=1 na Vercel da API.
+const loginSenhaLigado = () => process.env.WMS_LOGIN_SENHA_LIGADO === '1';
+const MSG_SO_OPERACOES = 'O WMS agora abre só pelo Boxer Operações (https://boxer-operacoes.vercel.app/wms).';
+
 // POST /auth/login
 // Body: { email, senha }
 router.post('/login', async (req, res) => {
+    if (!loginSenhaLigado()) return res.status(410).json({ erro: MSG_SO_OPERACOES });
     const email = String(req.body?.email || '').trim().toLowerCase();
     const senha = String(req.body?.senha || '');
 
@@ -76,7 +83,7 @@ router.post('/sso', async (req, res) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ codigo, destino: 'wms' }),
         });
-        if (!r.ok) return res.status(401).json({ erro: 'Login único expirou. Entre com seu e-mail e senha.' });
+        if (!r.ok) return res.status(401).json({ erro: 'Login único expirou. Abra o WMS de novo pelo Boxer Operações.' });
         const { email } = await r.json();
         const { rows } = await pool.query(
             `SELECT id, nome, email, cargo, ativo, senha_temporaria FROM colaboradores WHERE email = $1`,
@@ -111,6 +118,7 @@ router.post('/sso', async (req, res) => {
 // cargo, id nem nada além disso, e exige pelo menos 2 caracteres pra
 // evitar listar todo mundo de uma vez só digitando 1 letra.
 router.get('/colaboradores-busca', async (req, res) => {
+    if (!loginSenhaLigado()) return res.json([]);
     const q = String(req.query.q || '').trim();
     if (q.length < 2) {
         return res.json([]);

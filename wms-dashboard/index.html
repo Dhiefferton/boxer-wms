@@ -1,6 +1,16 @@
 <!doctype html>
 <html lang="pt-BR">
   <head>
+    <!-- 09/12/2026 (pedido do Dhiefferton): o WMS abre só pelo Boxer Operações (login único).
+         Este endereço separado só leva para lá, mantendo a página (ex.: /#/pedidos -> /wms/pedidos). -->
+    <script>
+      (function () {
+        var BASE = 'https://boxer-operacoes.vercel.app/wms';
+        var caminho = (location.hash || '').replace(/^#\/?/, '').split('?')[0];
+        try { if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); }); } catch (e) {}
+        location.replace(BASE + (caminho ? '/' + caminho : ''));
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Boxer WMS - Dashboard</title>
@@ -17,8 +27,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root" style="font-family:sans-serif;padding:24px">O WMS agora abre pelo Boxer Operações. Indo para lá… <a href="https://boxer-operacoes.vercel.app/wms">Abrir</a></div>
     <div id="print-root"></div>
-    <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
