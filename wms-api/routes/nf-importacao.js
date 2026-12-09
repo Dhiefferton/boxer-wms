@@ -133,6 +133,75 @@ async function notasOcultas() {
     }
 }
 
+// Nota filha (09/12/2026, pedido do Dhiefferton): o Zen escreve nas Observações da NF de entrada
+// "Nota fiscal Filha para fins de transporte parcial referente a NF 153666". Valem só as filhas:
+// a mãe sai da lista e a filha ganha a etiqueta "Filha da NF ...". O vínculo é lido uma vez por
+// nota (da listagem ou, se não vier lá, do detalhe - em lote, poucas por chamada) e guardado.
+const RE_FILHA = /nota\s+fiscal\s+filha[\s\S]{0,120}?\bNF\s*(?:n[ºo°.]*\s*)?(\d{3,})/i;
+function maeDaNota(nota) {
+    try {
+        const m = RE_FILHA.exec(JSON.stringify(nota || {}).replace(/\\n/g, ' '));
+        return m ? m[1] : null;
+    } catch { return null; }
+}
+let vinculoPromessa = null;
+function garantirVinculo() {
+    if (!vinculoPromessa) {
+        vinculoPromessa = pool.query(`CREATE TABLE IF NOT EXISTS nf_importacao_vinculo (
+            numero_erp_id BIGINT PRIMARY KEY,
+            numero VARCHAR(40),
+            mae_numero VARCHAR(40),
+            verificado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`).catch((erro) => { vinculoPromessa = null; throw erro; });
+    }
+    return vinculoPromessa;
+}
+async function vinculosDasNotas(lista) {
+    try {
+        await garantirVinculo();
+        const ids = lista.map((n) => n.id).filter(Boolean);
+        const { rows } = await pool.query(`SELECT numero_erp_id, mae_numero FROM nf_importacao_vinculo WHERE numero_erp_id = ANY($1::bigint[])`, [ids]);
+        const conhecidos = new Map(rows.map((r) => [String(r.numero_erp_id), r.mae_numero]));
+        const novos = [];
+        const semResposta = [];
+        for (const n of lista) {
+            if (!n.id || conhecidos.has(String(n.id))) continue;
+            const mae = maeDaNota(n);
+            if (mae) { novos.push({ id: n.id, numero: n.number, mae }); conhecidos.set(String(n.id), mae); }
+            else semResposta.push(n);
+        }
+        // A listagem pode não trazer as Observações: lê o detalhe de até 8 notas por chamada (4 ao mesmo tempo, até ~4 s)
+        const fim = Date.now() + 4000;
+        let i = 0;
+        const alvo = semResposta.slice(0, 8);
+        const trabalhador = async () => {
+            while (i < alvo.length && Date.now() < fim) {
+                const n = alvo[i]; i += 1;
+                try {
+                    const r = await zenErpGet(`/fiscal/incomingInvoice/${n.id}`);
+                    const mae = maeDaNota(r.data?.data || r.data);
+                    novos.push({ id: n.id, numero: n.number, mae });
+                    conhecidos.set(String(n.id), mae);
+                } catch (e) { console.warn(`[nf-importacao] observações da NF ${n.number}:`, e?.response?.status || e.message); }
+            }
+        };
+        await Promise.all([1, 2, 3, 4].map(trabalhador));
+        if (novos.length) {
+            await pool.query(
+                `INSERT INTO nf_importacao_vinculo (numero_erp_id, numero, mae_numero)
+                 SELECT id, numero, mae FROM jsonb_to_recordset($1::jsonb) AS x(id bigint, numero text, mae text)
+                 ON CONFLICT (numero_erp_id) DO UPDATE SET mae_numero = EXCLUDED.mae_numero, numero = EXCLUDED.numero, verificado_em = now()`,
+                [JSON.stringify(novos.map((v) => ({ id: v.id, numero: v.numero != null ? String(v.numero) : null, mae: v.mae })))]
+            );
+        }
+        const { rows: maes } = await pool.query(`SELECT DISTINCT mae_numero FROM nf_importacao_vinculo WHERE mae_numero IS NOT NULL`);
+        return { maeDe: conhecidos, maes: new Set(maes.map((r) => String(r.mae_numero).trim())) };
+    } catch (erro) {
+        console.error('[nf-importacao] notas filhas:', erro.message);
+        return { maeDe: new Map(), maes: new Set() }; // falha aqui nunca derruba a lista
+    }
+}
+
 // POST /nf-importacao/:id/ocultar { numero?, motivo? } - retira a NF da lista do coletor
 router.post('/:id/ocultar', exigirCargo('recebimento_reposicao'), async (req, res) => {
     try {
@@ -164,8 +233,11 @@ router.get('/', async (req, res) => {
         // Mantem nota sem data (nao deveria acontecer, mas por
         // seguranca) em vez de sumir ela silenciosamente.
         const ocultas = await notasOcultas();
-        const lista = listaCompleta.filter((nota) => !nota.date || new Date(nota.date) >= DATA_CORTE_NF_IMPORTACAO)
+        const recentes = listaCompleta.filter((nota) => !nota.date || new Date(nota.date) >= DATA_CORTE_NF_IMPORTACAO)
             .filter((nota) => !ocultas.ids.has(String(nota.id)) && !(nota.number && ocultas.numeros.has(String(nota.number).trim())));
+        // Nota mãe (tem filha) sai da lista; a filha ganha a etiqueta (09/12/2026)
+        const vinculos = await vinculosDasNotas(recentes);
+        const lista = recentes.filter((nota) => !(nota.number && vinculos.maes.has(String(nota.number).trim())));
 
         const idsErp = lista.map((n) => n.id);
         const { rows: locais } = idsErp.length
@@ -191,6 +263,7 @@ router.get('/', async (req, res) => {
                 statusFiscal: nota.status?.description || nota.status || null,
                 statusRecebimento,
                 arquivada: statusRecebimento === 'concluida',
+                notaMae: vinculos.maeDe.get(String(nota.id)) || null,
             };
         });
 

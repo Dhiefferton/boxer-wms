@@ -424,6 +424,7 @@ export default function NfImportacao() {
                             </span>
                         </div>
                         <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{nota.fornecedor}</span>
+                        {nota.notaMae && <span className="badge accent" style={{ fontSize: 11 }}>Filha da NF {nota.notaMae}</span>}
                         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{nota.data}</span>
                     </button>
                 ))}
@@ -468,6 +469,7 @@ export default function NfImportacao() {
                                     </span>
                                 </div>
                                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{nota.fornecedor}</span>
+                                {nota.notaMae && <span className="badge accent" style={{ fontSize: 11 }}>Filha da NF {nota.notaMae}</span>}
                                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{nota.data}</span>
                             </button>
                         ))}
