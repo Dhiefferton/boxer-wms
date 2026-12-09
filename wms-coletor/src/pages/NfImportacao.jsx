@@ -798,8 +798,9 @@ export default function NfImportacao() {
                         </span>
                     </div>
 
-                    <div style={{ display: 'flex', gap: 8 }}>
-                        <div style={{ flex: 1 }}>
+                    {/* 09/12/2026: um campo embaixo do outro (antes lado a lado) */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div>
                             <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Quantas caixas?</label>
                             <input
                                 type="number"
@@ -808,7 +809,7 @@ export default function NfImportacao() {
                                 style={{ textAlign: 'center', fontSize: 20 }}
                             />
                         </div>
-                        <div style={{ flex: 1 }}>
+                        <div>
                             <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>Peças por caixa</label>
                             <input
                                 type="number"
