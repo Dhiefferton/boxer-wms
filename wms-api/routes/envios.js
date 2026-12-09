@@ -120,6 +120,8 @@ function garantirEstrutura() {
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS oculta_em TIMESTAMPTZ;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS oculta_por TEXT;
             ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS transportadora_manual_por TEXT;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS incluida_manual TIMESTAMPTZ;
+            ALTER TABLE notas_saida_envio ADD COLUMN IF NOT EXISTS incluida_por TEXT;
             CREATE INDEX IF NOT EXISTS idx_notas_saida_envio_data ON notas_saida_envio(data);
             CREATE TABLE IF NOT EXISTS envios_sync (id INTEGER PRIMARY KEY, ultimo_dia DATE, atualizado_em TIMESTAMPTZ);
             ALTER TABLE envios_sync ADD COLUMN IF NOT EXISTS releu_frete BOOLEAN NOT NULL DEFAULT false;
@@ -387,7 +389,7 @@ const SQL_NOTAS = `
 async function notasDisponiveis(ids = null) {
     const { rows } = await pool.query(
         `${SQL_NOTAS}
-          WHERE n.numero IS NOT NULL AND n.data >= $1::date AND n.oculta_em IS NULL
+          WHERE n.numero IS NOT NULL AND (n.data >= $1::date OR n.incluida_manual IS NOT NULL) AND n.oculta_em IS NULL
             AND NOT EXISTS (SELECT 1 FROM envio_pedidos ep WHERE ep.nf_id = n.nf_id)
             AND ($2::bigint[] IS NULL OR n.nf_id = ANY($2::bigint[]))
           ORDER BY n.data, n.numero`,
@@ -586,6 +588,49 @@ router.post('/notas/ocultar', async (req, res) => {
     } catch (erro) {
         console.error('[envios] ocultar:', erro);
         res.status(500).json({ erro: 'Falha ao ocultar as notas.' });
+    }
+});
+
+// POST /envios/notas/buscar { numero } — "Adicionar nota antiga" (09/12/2026, pedido do Dhiefferton):
+// busca no Zen SÓ essa nota (mesmo de antes de ENVIOS_FATURADOS_DESDE), grava e põe na lista do Montar envio.
+router.post('/notas/buscar', async (req, res) => {
+    const numero = String(req.body?.numero || '').replace(/\D/g, '');
+    if (!numero) return res.status(400).json({ erro: 'Informe o número da nota.' });
+    try {
+        const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `number==${numero}`, first: 0, max: 20 });
+        const achadas = (r.data?.data || r.data || []).filter((n) => n?.id && String(primeiro(n.number, n.invoiceNumber, n.documentNumber)) === numero);
+        if (!achadas.length) return res.status(404).json({ erro: `Não achei a nota ${numero} no Zen.` });
+        const lidas = [];
+        for (const n of achadas) {
+            const d = await lerDetalheNota(n.id).catch(() => null);
+            lidas.push({ ...extrairDadosNota(d || n), nf_id: n.id });
+        }
+        await gravarNotas(lidas, true, true);
+        const ids = lidas.map((d) => d.nf_id);
+        await pool.query(`UPDATE notas_saida_envio SET incluida_manual = NOW(), incluida_por = $2, oculta_em = NULL, oculta_por = NULL
+                           WHERE nf_id = ANY($1::bigint[])`, [ids, quem(req)]);
+        const { rows: emEnvio } = await pool.query(
+            `SELECT ep.nf_id, ep.envio_id, e.status, e.transportadora_nome FROM envio_pedidos ep JOIN envios e ON e.id = ep.envio_id WHERE ep.nf_id = ANY($1::bigint[])`, [ids]);
+        if (emEnvio.length) {
+            const e = emEnvio[0];
+            return res.status(409).json({ erro: `A nota ${numero} já está no envio #${e.envio_id} (${e.transportadora_nome}, ${e.status}).` });
+        }
+        const disponiveis = await notasDisponiveis(ids);
+        if (!disponiveis.length) {
+            const d = lidas[0];
+            const motivo = STATUS_FORA.test(String(d.status || '')) ? `a nota está com status ${d.status} no Zen`
+                : MARKETPLACE.test(String(d.tags || '')) ? 'é nota de marketplace'
+                : perfilFora(d.perfil_fiscal) ? 'é nota de baixa de estoque'
+                : foraDoEnvio(d.transportadora) ? `a transportadora (${d.transportadora}) não entra em envio`
+                : (!String(d.transportadora || '').trim() && /ISSUER|EMIT|SENDER/.test(String(d.tipo_frete || ''))) ? 'está sem transportadora e com frete por conta do emitente'
+                : 'ela não passa nas regras da lista';
+            return res.status(422).json({ erro: `Achei a nota ${numero}, mas ela não entra no Montar envio: ${motivo}.` });
+        }
+        const n = disponiveis[0];
+        res.json({ ok: true, nota: { nf_id: n.nf_id, nf_numero: n.nf_numero, data: n.data, cliente_nome: n.cliente_nome, transportadora_nome: n.transportadora_nome } });
+    } catch (erro) {
+        console.error('[envios] buscar nota:', erro?.response?.data || erro);
+        res.status(502).json({ erro: `Falha ao buscar a nota no Zen: ${erro?.response?.data?.message || erro.message}` });
     }
 });
 

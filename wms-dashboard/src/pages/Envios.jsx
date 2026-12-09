@@ -113,6 +113,23 @@ function MontarEnvio({ abrir, abas }) {
         } catch (e) { setErro(e.message); }
     }
 
+    // Adicionar nota antiga (09/12/2026): busca no Zen só essa nota, mesmo de antes da data de início da lista
+    const [notaAntiga, setNotaAntiga] = useState('');
+    const [buscandoNota, setBuscandoNota] = useState(false);
+    async function adicionarNotaAntiga() {
+        const numero = notaAntiga.replace(/\D/g, '');
+        if (!numero) return;
+        setBuscandoNota(true); setErro(null);
+        try {
+            const r = await api.post('/envios/notas/buscar', { numero });
+            setNotaAntiga('');
+            await carregar();
+            if (r?.nota?.transportadora_nome) setTransp(r.nota.transportadora_nome);
+            setBusca(String(r?.nota?.nf_numero || numero));
+        } catch (e) { setErro(e.message); }
+        finally { setBuscandoNota(false); }
+    }
+
     // Transferir nota(s) para outra transportadora: entram na lista da transportadora escolhida, já marcadas
     async function confirmarTransferencia() {
         if (!transferir?.destino || !transferir.ids.length) return;
@@ -190,6 +207,11 @@ function MontarEnvio({ abrir, abas }) {
                     {relendo ? `Relendo... ${relendo.lidas}${relendo.faltam != null ? ` (faltam ${relendo.faltam})` : ''}` : 'Reler notas'}
                 </button>
                 <button onClick={verOcultas} title="Notas tiradas da lista">{ocultas ? 'Fechar ocultas' : 'Notas ocultas'}</button>
+                <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }} title="Nota de antes do início da lista (ex.: novembro): busca só ela no Zen e põe aqui">
+                    <input value={notaAntiga} onChange={(e) => setNotaAntiga(e.target.value)} placeholder="Nº da nota antiga" inputMode="numeric"
+                        onKeyDown={(e) => { if (e.key === 'Enter') adicionarNotaAntiga(); }} style={{ width: 150 }} />
+                    <button onClick={adicionarNotaAntiga} disabled={buscandoNota || !notaAntiga.trim()}>{buscandoNota ? 'Buscando no Zen...' : 'Adicionar nota antiga'}</button>
+                </span>
                 {atualizando && ordens !== null && <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Buscando notas novas no Zen...</span>}
             </div>
             {erro && <div className="card" style={{ color: 'var(--danger-text)', marginBottom: 12 }}>{erro}</div>}
