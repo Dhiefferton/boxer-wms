@@ -500,15 +500,27 @@ router.post('/disponiveis/reler', async (req, res) => {
 router.get('/', async (req, res) => {
     try {
         const status = String(req.query.status || 'recentes');
+        // Busca (09/12/2026): nº do envio, transportadora, nota fiscal, ordem/pedido ou cliente - em todos os envios
+        const q = String(req.query.q || '').trim().slice(0, 80);
+        const termo = q ? `%${q.replace(/[%_]/g, '')}%` : null;
+        const numeroEnvio = /^\d+$/.test(q) ? Number(q) : null;
         const { rows } = await pool.query(
             `SELECT e.*, COUNT(ep.id)::int AS total_ordens, COALESCE(SUM(ep.volumes), 0)::int AS total_volumes,
-                    COALESCE(SUM(ep.valor), 0)::float AS total_valor
+                    COALESCE(SUM(ep.valor), 0)::float AS total_valor,
+                    CASE WHEN $2::text IS NULL THEN NULL ELSE
+                      (SELECT string_agg(DISTINCT 'NF ' || x.nf_numero || COALESCE(' · ' || x.cliente_nome, ''), ', ')
+                         FROM envio_pedidos x WHERE x.envio_id = e.id
+                          AND (x.nf_numero ILIKE $2 OR x.numero_erp ILIKE $2 OR x.cliente_nome ILIKE $2)) END AS achado
                FROM envios e LEFT JOIN envio_pedidos ep ON ep.envio_id = e.id
-              WHERE ($1 = 'todos' OR ($1 = 'recentes' AND (e.status = 'aberto' OR e.criado_em > NOW() - INTERVAL '30 days')) OR e.status = $1)
+              WHERE (CASE WHEN $2::text IS NOT NULL THEN
+                       e.id = $3::int OR e.transportadora_nome ILIKE $2 OR e.observacao ILIKE $2 OR e.motorista_nome ILIKE $2 OR e.placa ILIKE $2
+                       OR EXISTS (SELECT 1 FROM envio_pedidos x WHERE x.envio_id = e.id
+                                   AND (x.nf_numero ILIKE $2 OR x.numero_erp ILIKE $2 OR x.cliente_nome ILIKE $2))
+                     ELSE ($1 = 'todos' OR ($1 = 'recentes' AND (e.status = 'aberto' OR e.criado_em > NOW() - INTERVAL '30 days')) OR e.status = $1) END)
               GROUP BY e.id
               ORDER BY e.id DESC
               LIMIT 200`,
-            [status]
+            [status, termo, numeroEnvio]
         );
         res.json(rows);
     } catch (erro) {

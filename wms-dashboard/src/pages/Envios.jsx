@@ -309,18 +309,25 @@ function ListaEnvios({ abrir, abas }) {
     const [envios, setEnvios] = useState(null);
     const [status, setStatus] = useState('recentes');
     const [erro, setErro] = useState(null);
+    // Busca (09/12/2026): nº do envio, transportadora, NF, ordem ou cliente - procura em todos os envios
+    const [busca, setBusca] = useState('');
+    const [termo, setTermo] = useState('');
+    useEffect(() => { const t = setTimeout(() => setTermo(busca.trim().replace(/^0+(?=\d)/, '')), 400); return () => clearTimeout(t); }, [busca]);
     useEffect(() => {
         setEnvios(null);
-        api.get(`/envios?status=${status}`).then(setEnvios).catch((e) => { setErro(e.message); setEnvios([]); });
-    }, [status]);
+        api.get(`/envios?status=${status}${termo ? `&q=${encodeURIComponent(termo)}` : ''}`).then(setEnvios).catch((e) => { setErro(e.message); setEnvios([]); });
+    }, [status, termo]);
     return (
         <div>
             <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>{abas}</div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                 {[['recentes', 'Recentes'], ['aberto', 'Abertos'], ['saiu', 'Saíram'], ['cancelado', 'Cancelados'], ['todos', 'Todos']].map(([v, t]) => (
-                    <button key={v} className={status === v ? 'primary' : ''} onClick={() => setStatus(v)}>{t}</button>
+                    <button key={v} className={status === v && !termo ? 'primary' : ''} onClick={() => { setStatus(v); setBusca(''); }}>{t}</button>
                 ))}
+                <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar envio, NF, ordem, cliente ou transportadora"
+                    style={{ flex: 1, minWidth: 260 }} />
             </div>
+            {termo && <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 8px' }}>Buscando em todos os envios por "{termo}".</p>}
             {erro && <div className="card" style={{ color: 'var(--danger-text)' }}>{erro}</div>}
             {envios === null ? <p>Carregando envios...</p> : envios.length === 0 ? <p style={{ color: 'var(--text-muted)' }}>Nenhum envio.</p> : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -336,6 +343,7 @@ function ListaEnvios({ abrir, abas }) {
                                     {e.total_ordens} nota(s) · {e.total_volumes} volume(s) · {moeda(e.total_valor)} · criado {dataHora(e.criado_em)}
                                     {e.data_saida ? ` · saiu ${dataHora(e.data_saida)}` : ''}
                                 </div>
+                                {e.achado && <div style={{ fontSize: 12, color: 'var(--accent-text)', marginTop: 2 }}>{e.achado}</div>}
                             </div>
                             <span className={`badge ${STATUS[e.status]?.classe || 'neutro'}`}>{STATUS[e.status]?.texto || e.status}</span>
                         </button>
