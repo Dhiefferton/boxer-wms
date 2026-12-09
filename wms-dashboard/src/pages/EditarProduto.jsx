@@ -538,7 +538,7 @@ export default function EditarProduto() {
                                         </p>
                                     )}
 
-                                    <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+                                    <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
                                         <thead>
                                             <tr style={{ borderBottom: '1px solid var(--border)' }}>
                                                 <th style={{ textAlign: 'left', padding: '4px 2px' }}>Andares</th>
@@ -579,7 +579,7 @@ export default function EditarProduto() {
                                                 </tr>
                                             ))}
                                         </tbody>
-                                    </table>
+                                    </table></div>
 
                                     {!somenteLeitura && (
                                         <button

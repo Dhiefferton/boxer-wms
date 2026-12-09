@@ -266,7 +266,7 @@ function MontarEnvio({ abrir, abas }) {
                                 <Send size={14} /> {criando ? 'Criando e lendo as notas...' : `Criar envio (${marcadas.size})`}
                             </button>
                         </div>
-                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                        <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                             <thead>
                                 <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase' }}>
                                     <th style={{ padding: '8px 14px', width: 30 }} />
@@ -296,7 +296,7 @@ function MontarEnvio({ abrir, abas }) {
                                     </tr>
                                 ))}
                             </tbody>
-                        </table>
+                        </table></div>
                     </div>
                 </>
             )}

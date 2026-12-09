@@ -115,7 +115,7 @@ function Detalhe({ linha, onFechar }) {
                             <>
                                 <div>
                                     <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Caixas</div>
-                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                                    <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                                         <thead><tr style={{ background: 'var(--bg-page)' }}>
                                             <th style={{ textAlign: 'left', padding: 6 }}>Lote</th><th style={{ textAlign: 'left', padding: 6 }}>SKU</th>
                                             <th style={{ textAlign: 'right', padding: 6 }}>Qtd</th><th style={{ textAlign: 'right', padding: 6 }}>Saldo</th>
@@ -130,7 +130,7 @@ function Detalhe({ linha, onFechar }) {
                                                 </tr>
                                             ))}
                                         </tbody>
-                                    </table>
+                                    </table></div>
                                 </div>
                                 <div>
                                     <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Histórico</div>
