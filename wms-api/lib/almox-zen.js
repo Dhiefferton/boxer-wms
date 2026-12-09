@@ -23,6 +23,9 @@
 // exatamente a quantidade movida. Se cair diferente, a pendência para em
 // 'verificar' e não tenta de novo sozinha.
 //
+// 09/12/2026 (pedido do Dhiefferton): a REPOSIÇÃO vertical -> caixa bin também troca no Zen,
+// do PEC para o endereço do produto (PE...). Mesma fila, com origem = 'PEC'.
+//
 // Nunca lança erro para quem chama. Kill switch: ALMOX_ZEN_ENDERECO_DESLIGADO=1
 // ou a função 'almox_zen_endereco' (Controle de acesso > Funções).
 // ============================================================
@@ -51,17 +54,18 @@ async function garantirTabela(db = pool) {
         );
         CREATE INDEX IF NOT EXISTS almox_zen_mov_pend_idx ON almox_zen_movimentos (status) WHERE status IN ('pendente','erro');
         CREATE INDEX IF NOT EXISTS almox_zen_mov_item_idx ON almox_zen_movimentos (nf_item_id);
+        ALTER TABLE almox_zen_movimentos ADD COLUMN IF NOT EXISTS origem TEXT NOT NULL DEFAULT 'RECEBIMENTO';
     `);
     _tabelaOk = true;
 }
 
 // Grava a pendência (dentro da transação do guardar).
-async function registrarMovimentoZen(client, { loteId, nfItemId, sku, destino, quantidade, operador }) {
+async function registrarMovimentoZen(client, { loteId, nfItemId, sku, destino, quantidade, operador, origem = 'RECEBIMENTO' }) {
     await garantirTabela(client);
     await client.query(
-        `INSERT INTO almox_zen_movimentos (lote_id, nf_item_id, sku, destino, quantidade, operador)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [loteId, nfItemId || null, sku, destino, quantidade, operador || null]
+        `INSERT INTO almox_zen_movimentos (lote_id, nf_item_id, sku, destino, quantidade, operador, origem)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [loteId, nfItemId || null, sku, destino, quantidade, operador || null, origem]
     );
 }
 
@@ -79,9 +83,9 @@ async function enderecoId(codigo) {
     return exatos[0].id;
 }
 
-async function linhasRecebimento(sku) {
+async function linhasRecebimento(sku, origem = 'RECEBIMENTO') {
     const r = await zenErpGet('/material/stock', {
-        q: `address.code=='RECEBIMENTO';type==REGULAR;reservation.id==0;productPacking.product.code=='${sku}'`,
+        q: `address.code=='${origem}';type==REGULAR;reservation.id==0;productPacking.product.code=='${sku}'`,
         max: 200,
     });
     return lista(r).filter((l) => Number(l.quantity) > 0);
@@ -89,13 +93,13 @@ async function linhasRecebimento(sku) {
 const soma = (ls) => ls.reduce((a, l) => a + Number(l.quantity || 0), 0);
 const aguardar = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-// Move `quantidade` do SKU do RECEBIMENTO para o endereço. Usa as linhas maiores primeiro.
-async function moverDoRecebimento({ sku, quantidade, codigoEndereco }) {
+// Move `quantidade` do SKU do endereço de origem (RECEBIMENTO ou PEC) para o endereço. Usa as linhas maiores primeiro.
+async function moverDoRecebimento({ sku, quantidade, codigoEndereco, origem = 'RECEBIMENTO' }) {
     const destinoId = await enderecoId(codigoEndereco);
-    let linhas = await linhasRecebimento(sku);
+    let linhas = await linhasRecebimento(sku, origem);
     const antes = soma(linhas);
     if (antes < quantidade) {
-        return { status: 'erro', erro: `No Zen o RECEBIMENTO do SKU ${sku} tem ${antes} e era preciso mover ${quantidade}` };
+        return { status: 'erro', erro: `No Zen o ${origem} do SKU ${sku} tem ${antes} e era preciso mover ${quantidade}` };
     }
     // prefere UMA linha que cubra tudo (a menor que dá), senão junta várias, maiores primeiro
     const cobre = linhas.filter((l) => Number(l.quantity) >= quantidade).sort((a, b) => Number(a.quantity) - Number(b.quantity));
@@ -120,13 +124,13 @@ async function moverDoRecebimento({ sku, quantidade, codigoEndereco }) {
     let depois = antes;
     for (let t = 0; t < 3; t++) {
         await aguardar(t ? 1500 : 600);
-        depois = soma(await linhasRecebimento(sku));
+        depois = soma(await linhasRecebimento(sku, origem));
         if (antes - depois >= quantidade) break;
     }
     const caiu = Math.round((antes - depois) * 1000) / 1000;
     if (caiu === quantidade) return { status: 'feito' };
-    if (caiu === 0) return { status: 'erro', erro: `Chamei o Zen mas o RECEBIMENTO do SKU ${sku} continua com ${antes}` };
-    return { status: 'verificar', erro: `O RECEBIMENTO do SKU ${sku} caiu ${caiu} (esperado ${quantidade}). Confira no Zen o endereço ${codigoEndereco} e o RECEBIMENTO.` };
+    if (caiu === 0) return { status: 'erro', erro: `Chamei o Zen mas o ${origem} do SKU ${sku} continua com ${antes}` };
+    return { status: 'verificar', erro: `O ${origem} do SKU ${sku} caiu ${caiu} (esperado ${quantidade}). Confira no Zen o endereço ${codigoEndereco} e o ${origem}.` };
 }
 
 async function ligado(req) {
@@ -136,21 +140,22 @@ async function ligado(req) {
 
 // Processa as pendências (de um item ou todas), somadas por SKU + destino.
 // Devolve { feitos, erros: [{ sku, destino, erro }], restantes }.
-async function processarMovimentosZen({ nfItemId = null, limiteGrupos = 20, orcamentoMs = 12000, paralelo = 4, req = null } = {}) {
+async function processarMovimentosZen({ nfItemId = null, sku = null, limiteGrupos = 20, orcamentoMs = 12000, paralelo = 4, req = null } = {}) {
     const resumo = { feitos: 0, erros: [], restantes: 0 };
     try {
         if (!(await ligado(req))) return { ...resumo, desligado: true };
         await garantirTabela();
         const { rows } = await pool.query(
             `SELECT g.*, (SELECT NULLIF(trim(to_jsonb(p) ->> 'endereco_picking'), '') FROM produtos p WHERE p.sku = g.sku LIMIT 1) AS endereco_produto
-               FROM (SELECT m.sku, m.destino, array_agg(m.id) AS ids, sum(m.quantidade) AS quantidade, min(m.id) AS primeiro
+               FROM (SELECT m.sku, m.destino, m.origem, array_agg(m.id) AS ids, sum(m.quantidade) AS quantidade, min(m.id) AS primeiro
                        FROM almox_zen_movimentos m
                       WHERE (m.status = 'pendente' OR (m.status = 'erro' AND m.tentativas < 5))
                         AND ($1::uuid IS NULL OR m.nf_item_id = $1::uuid)
-                      GROUP BY m.sku, m.destino) g
+                        AND ($3::text IS NULL OR m.sku = $3::text)
+                      GROUP BY m.sku, m.destino, m.origem) g
               ORDER BY g.primeiro
               LIMIT $2`,
-            [nfItemId, limiteGrupos]
+            [nfItemId, limiteGrupos, sku]
         );
         const inicio = Date.now();
         // mesmo SKU sempre em sequência (a conferência compara o RECEBIMENTO antes/depois)
@@ -168,7 +173,7 @@ async function processarMovimentosZen({ nfItemId = null, limiteGrupos = 20, orca
                 if (!codigo) r = { status: 'erro', erro: `Produto ${g.sku} sem endereço (PE...) no cadastro - preencha para levar a caixa bin no Zen` };
                 else {
                     try {
-                        r = await moverDoRecebimento({ sku: g.sku, quantidade: Number(g.quantidade), codigoEndereco: codigo });
+                        r = await moverDoRecebimento({ sku: g.sku, quantidade: Number(g.quantidade), codigoEndereco: codigo, origem: g.origem || 'RECEBIMENTO' });
                     } catch (e) {
                         r = { status: 'erro', erro: `Zen: ${e?.response?.data ? JSON.stringify(e.response.data).slice(0, 300) : e.message}` };
                     }
@@ -179,7 +184,7 @@ async function processarMovimentosZen({ nfItemId = null, limiteGrupos = 20, orca
                 );
                 if (r.status === 'feito') resumo.feitos++;
                 else resumo.erros.push({ sku: g.sku, destino: g.destino, erro: r.erro });
-                console.log(`[almox-zen] ${g.sku} ${g.destino} ${g.quantidade} -> ${codigo || '?'}: ${r.status}${r.erro ? ` (${r.erro})` : ''}`);
+                console.log(`[almox-zen] ${g.sku} ${g.origem || 'RECEBIMENTO'} -> ${g.destino} ${g.quantidade} (${codigo || '?'}): ${r.status}${r.erro ? ` (${r.erro})` : ''}`);
                 }
             }
         }

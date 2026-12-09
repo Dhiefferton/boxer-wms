@@ -76,7 +76,8 @@ export default function AlmoxReposicao() {
             const r = await api.post('/almox-vertical/reposicao', { lote: lote.codigo, quantidade: q });
             setAviso({
                 texto: `${q} peça(s) do ${r.lote} para a caixa bin ${r.etiqueta}. Saldo da caixa: ${r.saldoBin}.`,
-                extra: r.esgotado ? `Lote ${r.lote} zerou - saiu do mapa.` : `Sobrou ${r.saldoLote} no lote ${r.lote}.`,
+                extra: (r.esgotado ? `Lote ${r.lote} zerou - saiu do mapa.` : `Sobrou ${r.saldoLote} no lote ${r.lote}.`)
+                    + (r.zen ? (r.zen.erros?.length ? ` Zen: não troquei PEC → caixa bin agora (${r.zen.erros[0]}); tento de novo sozinho.` : r.zen.feitos ? ' Zen: endereço trocado de PEC para a caixa bin.' : ' Zen: troca PEC → caixa bin na fila.') : ''),
                 alerta: r.foraFifo ? `Atenção: tinha lote mais antigo (${r.foraFifo.codigo} em ${r.foraFifo.endereco}, entrada ${dataBR(r.foraFifo.dataEntrada)}).` : null,
             });
             const novo = await api.get(`/almox-vertical/reposicao/${encodeURIComponent(info.sku)}`);

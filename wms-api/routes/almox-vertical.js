@@ -794,8 +794,12 @@ router.post('/reposicao', async (req, res) => {
             produtoId, sku: l.sku, delta: quantidade, tipo: 'reposicao_vertical',
             observacao: `Lote ${l.codigo}${l.endereco ? ` (${l.endereco})` : ''}`, operador, origemTipo: 'almox_lote',
         });
+        // 09/12/2026: no Zen a quantidade sai do PEC e vai para o endereço do produto (PE...)
+        await registrarMovimentoZen(client, { loteId: l.id, nfItemId: null, sku: l.sku, destino: 'bin', quantidade, operador, origem: 'PEC' });
         await client.query('COMMIT');
+        const zen = await processarMovimentosZen({ sku: l.sku, limiteGrupos: 4, orcamentoMs: 8000, req });
         res.json({
+            zen: zen.desligado ? null : { feitos: zen.feitos, erros: zen.erros.map((e) => e.erro).filter(Boolean) },
             ok: true,
             lote: l.codigo,
             saldoLote,
