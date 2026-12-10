@@ -65,6 +65,8 @@ app.use('/erp', erpCronRouter);
 // colaborador do WMS) pra buscar dados de nota fiscal no ZenERP - tem
 // seu próprio segredo (FROTAS_API_SECRET) checado dentro da rota. Nunca
 // colocar exigirLogin aqui, ou o boxer-frotas para de conseguir chamar.
+// /frotas/cubagem: medidas dos produtos e itens das notas de importação para a Cubagem do Frotas (10/12/2026), mesmo segredo.
+app.use('/frotas/cubagem', require('./routes/frotas-cubagem'));
 app.use('/frotas', frotasNotaRouter);
 // /planilhas: chamado pelo Boxer Operações (planilhas do Excel), segredo FROTAS_API_SECRET checado na rota.
 app.use('/planilhas', planilhasRouter);
