@@ -72,6 +72,8 @@ app.use('/frotas', frotasNotaRouter);
 app.use('/planilhas', planilhasRouter);
 // /operacoes: perfil do WMS escolhido no Admin do Boxer Operações (WMS dentro do Operações), segredo FROTAS_API_SECRET na rota.
 app.use('/operacoes', operacoesUsuariosRouter);
+// /operacoes/pdm-produtos: itens novos do PDM (conferidos no Zen) e descrição/medidas, mandados pelo Boxer Operações (10/12/2026).
+app.use('/operacoes', require('./routes/operacoes-pdm'));
 
 // Controle de acesso por permissões (lib/permissoes.js): gate global na
 // frente de todos os módulos abaixo. Modo 'legado' = não faz nada; 'sombra'
