@@ -28,6 +28,7 @@ export default function EditarProduto() {
         descricao: '', codigoBarras: '', estoqueMinimo: 0, estoqueMaximo: '', quantidadePorPallet: '', serializado: false,
         comprimentoCm: '', larguraCm: '', alturaCm: '', pesoKg: '', lastroManualPallet: '', camadasManualPallet: '',
         permiteCamadaDeitada: false, alturaDeitadaCm: '', lastroDeitado: '', separadoPeloAlmoxarifado: false, enderecoPicking: '', deposito: '',
+        caixaUnidades: '', caixaComprimentoCm: '', caixaLarguraCm: '', caixaAlturaCm: '', caixaPesoKg: '',
     });
     const [salvando, setSalvando] = useState(false);
     const [excluindo, setExcluindo] = useState(false);
@@ -72,6 +73,11 @@ export default function EditarProduto() {
                 separadoPeloAlmoxarifado: !!encontrado.separado_pelo_almoxarifado,
                 enderecoPicking: encontrado.endereco_picking ?? '',
                 deposito: encontrado.deposito ?? '',
+                caixaUnidades: encontrado.caixa_unidades ?? '',
+                caixaComprimentoCm: encontrado.caixa_comprimento_cm ?? '',
+                caixaLarguraCm: encontrado.caixa_largura_cm ?? '',
+                caixaAlturaCm: encontrado.caixa_altura_cm ?? '',
+                caixaPesoKg: encontrado.caixa_peso_kg ?? '',
             });
             setCarregando(false);
             calcularCapacidade(encontrado.id);
@@ -148,6 +154,11 @@ export default function EditarProduto() {
                 lastroDeitado: form.lastroDeitado === '' ? null : Number(form.lastroDeitado),
                 separadoPeloAlmoxarifado: form.separadoPeloAlmoxarifado,
                 enderecoPicking: form.enderecoPicking || null,
+                caixaUnidades: form.caixaUnidades === '' ? null : Number(form.caixaUnidades),
+                caixaComprimentoCm: form.caixaComprimentoCm === '' ? null : Number(form.caixaComprimentoCm),
+                caixaLarguraCm: form.caixaLarguraCm === '' ? null : Number(form.caixaLarguraCm),
+                caixaAlturaCm: form.caixaAlturaCm === '' ? null : Number(form.caixaAlturaCm),
+                caixaPesoKg: form.caixaPesoKg === '' ? null : Number(form.caixaPesoKg),
                 ...(colaborador?.cargo === 'admin' ? { deposito: form.deposito || null } : {}),
             };
             await api.put(`/produtos/${id}`, payload);
@@ -361,6 +372,71 @@ export default function EditarProduto() {
                                         type="number"
                                         value={form.pesoKg}
                                         onChange={(e) => setForm({ ...form, pesoKg: e.target.value })}
+                                        disabled={somenteLeitura}
+                                        style={{ width: '100%', margin: '4px 0 0' }}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 10/12/2026: caixa secundária (embalagem de transporte) - usada na cubagem do Frotas e
+                            como padrão de "Peças por caixa" no recebimento do almoxarifado */}
+                        <div style={{ paddingTop: 10, borderTop: '1px solid var(--border)', marginBottom: 10 }}>
+                            <label style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                                Caixa secundária (embalagem de transporte)
+                            </label>
+                            <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: '4px 0 8px' }}>
+                                Opcional. Ex.: vem 20 unidades em uma caixa. Medidas e peso da caixa fechada e cheia.
+                            </p>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+                                <div>
+                                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Unidades por caixa</label>
+                                    <input
+                                        type="number"
+                                        value={form.caixaUnidades}
+                                        onChange={(e) => setForm({ ...form, caixaUnidades: e.target.value })}
+                                        disabled={somenteLeitura}
+                                        style={{ width: '100%', margin: '4px 0 0' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Peso da caixa cheia (kg)</label>
+                                    <input
+                                        type="number"
+                                        value={form.caixaPesoKg}
+                                        onChange={(e) => setForm({ ...form, caixaPesoKg: e.target.value })}
+                                        disabled={somenteLeitura}
+                                        style={{ width: '100%', margin: '4px 0 0' }}
+                                    />
+                                </div>
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                                <div>
+                                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Compr. (cm)</label>
+                                    <input
+                                        type="number"
+                                        value={form.caixaComprimentoCm}
+                                        onChange={(e) => setForm({ ...form, caixaComprimentoCm: e.target.value })}
+                                        disabled={somenteLeitura}
+                                        style={{ width: '100%', margin: '4px 0 0' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Largura (cm)</label>
+                                    <input
+                                        type="number"
+                                        value={form.caixaLarguraCm}
+                                        onChange={(e) => setForm({ ...form, caixaLarguraCm: e.target.value })}
+                                        disabled={somenteLeitura}
+                                        style={{ width: '100%', margin: '4px 0 0' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Altura (cm)</label>
+                                    <input
+                                        type="number"
+                                        value={form.caixaAlturaCm}
+                                        onChange={(e) => setForm({ ...form, caixaAlturaCm: e.target.value })}
                                         disabled={somenteLeitura}
                                         style={{ width: '100%', margin: '4px 0 0' }}
                                     />

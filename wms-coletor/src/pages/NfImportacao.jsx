@@ -208,7 +208,8 @@ export default function NfImportacao() {
     function abrirItem(item) {
         setItemSelecionado(item);
         setQtdCaixasInput('');
-        setPorCaixaInput('');
+        // Caixa secundária do cadastro do item (10/12/2026): já vem preenchido, dá pra mudar
+        setPorCaixaInput(item.pecasPorCaixa ? String(item.pecasPorCaixa) : '');
         setCaixas([]);
         setDeposito(null);
         setQuantidadeInput(String(item.quantidadeEsperada - item.quantidadeRecebida));

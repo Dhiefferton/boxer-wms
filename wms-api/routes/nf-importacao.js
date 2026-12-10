@@ -470,6 +470,22 @@ router.get('/:id/itens', async (req, res) => {
                 console.warn('[almox] pendências do recebimento:', e.message);
             }
         }
+        // Caixa secundária do cadastro (10/12/2026): já sugere "Peças por caixa" no recebimento do almoxarifado.
+        const skusAlmox = [...new Set(itensFormatados.filter((it) => it.almox && it.sku).map((it) => it.sku))];
+        if (skusAlmox.length) {
+            try {
+                await client.query('SAVEPOINT caixa_sec');
+                const cx = await client.query(
+                    `SELECT sku, (to_jsonb(p) ->> 'caixa_unidades')::int AS un FROM produtos p WHERE sku = ANY($1) AND ativo = true`,
+                    [skusAlmox]
+                );
+                const porSku = new Map(cx.rows.filter((r) => r.un > 0).map((r) => [r.sku, r.un]));
+                for (const it of itensFormatados) if (it.almox && porSku.has(it.sku)) it.pecasPorCaixa = porSku.get(it.sku);
+            } catch (e) {
+                await client.query('ROLLBACK TO SAVEPOINT caixa_sec').catch(() => {});
+                console.warn('[almox] caixa secundária:', e.message);
+            }
+        }
 
         await client.query('COMMIT');
         res.json({ notaId, status: statusFinal, itens: itensFormatados });

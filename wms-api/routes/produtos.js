@@ -27,11 +27,41 @@ const { garantirEtiquetaMestre, etiquetaDoProduto, usaEtiquetaMestre } = require
 let enderecoPickingPromessa = null;
 function garantirEnderecoPicking() {
     if (!enderecoPickingPromessa) {
+        // 10/12/2026: caixa secundária (embalagem de transporte) - unidades por caixa + medidas e peso da caixa cheia (cubagem do Frotas)
         enderecoPickingPromessa = pool.query(`ALTER TABLE produtos ADD COLUMN IF NOT EXISTS endereco_picking VARCHAR(60);
-                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS deposito VARCHAR(10)`)
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS deposito VARCHAR(10);
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS caixa_unidades INTEGER;
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS caixa_comprimento_cm NUMERIC(10,2);
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS caixa_largura_cm NUMERIC(10,2);
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS caixa_altura_cm NUMERIC(10,2);
+                                              ALTER TABLE produtos ADD COLUMN IF NOT EXISTS caixa_peso_kg NUMERIC(10,3)`)
             .catch((erro) => { enderecoPickingPromessa = null; throw erro; });
     }
     return enderecoPickingPromessa;
+}
+// Caixa secundária: grava só quando o front manda o bloco (caixaUnidades presente no corpo).
+// Tudo vazio = item sem caixa secundária. Com unidades, as 4 medidas são obrigatórias.
+function validarCaixa(corpo) {
+    if (!corpo || corpo.caixaUnidades === undefined) return null;
+    const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+    const c = {
+        unidades: num(corpo.caixaUnidades), comprimento: num(corpo.caixaComprimentoCm), largura: num(corpo.caixaLarguraCm),
+        altura: num(corpo.caixaAlturaCm), peso: num(corpo.caixaPesoKg),
+    };
+    const preenchidos = Object.values(c).filter((v) => v !== null);
+    if (!preenchidos.length) return { c, erro: null };
+    if (preenchidos.some((v) => !(v > 0))) return { c, erro: 'Caixa secundária: os valores precisam ser maiores que zero' };
+    if (c.unidades === null || !Number.isInteger(c.unidades) || c.unidades < 2) return { c, erro: 'Caixa secundária: informe quantas unidades vêm na caixa (2 ou mais)' };
+    if (preenchidos.length < 5) return { c, erro: 'Caixa secundária: preencha unidades, comprimento, largura, altura e peso da caixa' };
+    return { c, erro: null };
+}
+async function gravarCaixa(id, v) {
+    if (!v) return;
+    await garantirEnderecoPicking();
+    await pool.query(
+        `UPDATE produtos SET caixa_unidades = $2, caixa_comprimento_cm = $3, caixa_largura_cm = $4, caixa_altura_cm = $5, caixa_peso_kg = $6 WHERE id = $1`,
+        [id, v.c.unidades, v.c.comprimento, v.c.largura, v.c.altura, v.c.peso]
+    );
 }
 const normalizarEndereco = (v) => (v === undefined ? undefined : (String(v ?? '').trim().toUpperCase().slice(0, 60) || null));
 async function gravarEnderecoPicking(id, enderecoPicking) {
@@ -93,7 +123,8 @@ router.get('/', async (req, res) => {
         const { rows } = await pool.query(
             `SELECT id, sku, descricao, codigo_barras, estoque_minimo, estoque_maximo, quantidade_por_pallet, serializado, criado_em,
                     comprimento_cm, largura_cm, altura_cm, peso_kg, lastro_manual_pallet, camadas_manual_pallet,
-                    permite_camada_deitada, altura_deitada_cm, lastro_deitado, separado_pelo_almoxarifado, endereco_picking, deposito
+                    permite_camada_deitada, altura_deitada_cm, lastro_deitado, separado_pelo_almoxarifado, endereco_picking, deposito,
+                    caixa_unidades, caixa_comprimento_cm, caixa_largura_cm, caixa_altura_cm, caixa_peso_kg
              FROM produtos WHERE ativo = true ORDER BY sku`
         );
         if (saldos) for (const p of rows) { const sd = saldoDoProduto(p, saldos.get(p.id)); p.saldo_wms = sd.total; p.saldo_wms_detalhe = sd.detalhe; }
@@ -112,6 +143,8 @@ router.post('/', async (req, res) => {
     if (!sku || !descricao) {
         return res.status(400).json({ erro: 'Informe sku e descricao' });
     }
+    const caixaNova = validarCaixa(req.body);
+    if (caixaNova?.erro) return res.status(400).json({ erro: caixaNova.erro });
     if (lastroManualPallet !== undefined && lastroManualPallet !== null && Number(lastroManualPallet) <= 0) {
         return res.status(400).json({ erro: 'Lastro manual, quando informado, precisa ser maior que zero' });
     }
@@ -137,6 +170,7 @@ router.post('/', async (req, res) => {
         );
         await gravarEnderecoPicking(rows[0].id, enderecoPicking);
         await gravarDeposito(req, rows[0].id, deposito);
+        await gravarCaixa(rows[0].id, caixaNova);
         res.status(201).json({ id: rows[0].id });
     } catch (erro) {
         if (erro.code === '23505') {
@@ -228,6 +262,8 @@ router.put('/:id', async (req, res) => {
     const { descricao, codigoBarras, estoqueMinimo, estoqueMaximo, quantidadePorPallet, serializado,
             comprimentoCm, larguraCm, alturaCm, pesoKg, lastroManualPallet, camadasManualPallet,
             permiteCamadaDeitada, alturaDeitadaCm, lastroDeitado, separadoPeloAlmoxarifado, enderecoPicking, deposito } = req.body;
+    const caixaEditada = validarCaixa(req.body);
+    if (caixaEditada?.erro) return res.status(400).json({ erro: caixaEditada.erro });
     if (lastroManualPallet !== undefined && lastroManualPallet !== null && Number(lastroManualPallet) <= 0) {
         return res.status(400).json({ erro: 'Lastro manual, quando informado, precisa ser maior que zero' });
     }
@@ -276,6 +312,7 @@ router.put('/:id', async (req, res) => {
         }
         await gravarEnderecoPicking(req.params.id, enderecoPicking);
         await gravarDeposito(req, req.params.id, deposito);
+        await gravarCaixa(req.params.id, caixaEditada);
         res.json({ status: 'atualizado' });
     } catch (erro) {
         console.error(erro);
