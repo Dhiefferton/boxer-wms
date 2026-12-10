@@ -208,6 +208,118 @@ async function alocarPorQuantidade(pedido, r) {
           WHERE item_id = $1 AND por_quantidade AND alocado_em IS NULL AND cancelado_em IS NULL`, [r.item_id]);
 }
 
+// ------------------------------------------------------------
+// Conferência da reserva no Zen (10/12/2026, OS 53836): depois de alocar, o Zen às vezes reserva
+// a MAIS (chamada que respondeu erro mas gravou e foi repetida; ou a linha inteira em vez da parte
+// pedida) ou a MENOS. Compara, por SKU bipado no coletor, o total reservado no Zen com o que o WMS
+// alocou: sobra -> devolve a diferença para o estoque livre (reservationOpAllocateStockRevert);
+// falta -> volta para a fila de alocação. Tudo fica registrado em alocacao_conferencias e o coletor
+// avisa o colaborador. Peças do almoxarifado por quantidade (outro caminho) ficam de fora.
+// Desligar: ALOCACAO_CONFERENCIA_DESLIGADA=1.
+// ------------------------------------------------------------
+let conferenciasPromessa = null;
+function garantirConferencias() {
+    if (!conferenciasPromessa) {
+        conferenciasPromessa = pool.query(`
+            CREATE TABLE IF NOT EXISTS alocacao_conferencias (
+                id BIGSERIAL PRIMARY KEY, pedido_id UUID NOT NULL, sku TEXT NOT NULL,
+                esperado INTEGER NOT NULL, reservado INTEGER NOT NULL, acao TEXT NOT NULL, detalhe TEXT,
+                criado_em TIMESTAMPTZ NOT NULL DEFAULT now());
+            CREATE INDEX IF NOT EXISTS idx_aloc_conf_pedido ON alocacao_conferencias (pedido_id, criado_em DESC);
+        `).catch((e) => { conferenciasPromessa = null; throw e; });
+    }
+    return conferenciasPromessa;
+}
+
+async function conferirReservaNoZen(pedido) {
+    if (process.env.ALOCACAO_CONFERENCIA_DESLIGADA === '1' || !pedido.reservation_id) return [];
+    await garantirConferencias();
+    const { rows: esperados } = await pool.query(
+        `SELECT sku, SUM(quantidade) FILTER (WHERE alocado_em IS NOT NULL)::int AS alocado,
+                COUNT(*) FILTER (WHERE alocado_em IS NULL)::int AS pendentes, BOOL_OR(por_quantidade) AS por_qtd,
+                ARRAY_AGG(DISTINCT zen_stock_id) FILTER (WHERE zen_stock_id IS NOT NULL) AS linhas
+           FROM alocacoes_zen_pendentes WHERE pedido_id = $1 AND cancelado_em IS NULL GROUP BY sku`, [pedido.id]);
+    const conferir = esperados.filter((e) => !e.por_qtd && e.pendentes === 0 && e.alocado > 0);
+    if (!conferir.length) return [];
+    // Linhas reservadas no Zen para esses SKUs (lotes de 25 SKUs, OU do RSQL com vírgula)
+    const reservadas = [];
+    for (let i = 0; i < conferir.length; i += 25) {
+        const lote = conferir.slice(i, i + 25);
+        const ou = lote.map((e) => `productPacking.product.code=='${e.sku}'`).join(',');
+        for (let first = 0; first < 5000; first += 500) {
+            const lista = (await zenErpGet('/material/stock', { q: `reservation.id==${pedido.reservation_id};(${ou})`, first, max: 500 })).data || [];
+            reservadas.push(...lista);
+            if (lista.length < 500) break;
+        }
+    }
+    const porSku = new Map();
+    for (const l of reservadas) {
+        const sku = l.productPacking?.product?.code;
+        if (!sku) continue;
+        if (!porSku.has(sku)) porSku.set(sku, []);
+        porSku.get(sku).push(l);
+    }
+    const avisos = [];
+    const registrar = (sku, esperado, reservado, acao, detalhe) => {
+        avisos.push({ sku, esperado, reservado, acao, detalhe });
+        return pool.query(`INSERT INTO alocacao_conferencias (pedido_id, sku, esperado, reservado, acao, detalhe) VALUES ($1, $2, $3, $4, $5, $6)`,
+            [pedido.id, sku, esperado, reservado, acao, detalhe]).catch(() => {});
+    };
+    for (const e of conferir) {
+        const linhas = porSku.get(e.sku) || [];
+        const reservado = Math.round(linhas.reduce((a, l) => a + (Number(l.quantity) || 0), 0));
+        const diff = reservado - e.alocado;
+        if (diff === 0) continue;
+        if (diff > 0) {
+            // Sobra: devolve primeiro de linhas que o WMS não usou, depois das outras
+            const nossas = new Set((e.linhas || []).map(String));
+            const ordem = [...linhas].sort((a, b) => Number(nossas.has(String(a.id))) - Number(nossas.has(String(b.id))));
+            let falta = diff;
+            let devolvido = 0;
+            const erros = [];
+            for (const l of ordem) {
+                if (falta <= 0) break;
+                const q = Math.min(falta, Math.floor(Number(l.quantity) || 0));
+                if (q <= 0) continue;
+                try {
+                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${pedido.reservation_id}?stockId=${l.id}&quantity=${q}`, {});
+                    falta -= q; devolvido += q;
+                } catch (err) {
+                    erros.push(err?.response?.data?.message || err.message);
+                }
+            }
+            await registrar(e.sku, e.alocado, reservado, falta > 0 ? 'sobra_nao_devolvida' : 'sobra_devolvida',
+                falta > 0 ? `O Zen reservou ${reservado} e o separado é ${e.alocado}. Devolvi ${devolvido}; falta devolver ${falta} na reserva do Zen.${erros.length ? ` Erro: ${erros[0]}` : ''}`
+                    : `O Zen reservou ${reservado} e o separado é ${e.alocado}. As ${devolvido} a mais voltaram para o estoque livre.`);
+        } else {
+            // Falta: volta para a fila (no máximo 2 vezes por SKU, depois só avisa)
+            const { rows: [{ n }] } = await pool.query(
+                `SELECT COUNT(*)::int AS n FROM alocacao_conferencias WHERE pedido_id = $1 AND sku = $2 AND acao = 'falta_realocar'`, [pedido.id, e.sku]);
+            const qtd = -diff;
+            if (n >= 2) {
+                await registrar(e.sku, e.alocado, reservado, 'falta_sem_solucao',
+                    `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: faltam ${qtd}. Já tentei realocar 2 vezes - confira a reserva no Zen.`);
+                continue;
+            }
+            const { rows: modelo } = await pool.query(
+                `SELECT * FROM alocacoes_zen_pendentes WHERE pedido_id = $1 AND sku = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL AND stock_id IS NULL
+                  ORDER BY id DESC LIMIT 1`, [pedido.id, e.sku]);
+            if (!modelo.length) {
+                await registrar(e.sku, e.alocado, reservado, 'falta_sem_solucao', `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: faltam ${qtd}. Confira a reserva no Zen.`);
+                continue;
+            }
+            const m = modelo[0];
+            await pool.query(
+                `INSERT INTO alocacoes_zen_pendentes (pedido_id, item_id, produto_id, sku, filtro, rotulo, operador, quantidade)
+                 SELECT $1, $2, $3, $4, $5, $6, 'Conferência da reserva', 1 FROM generate_series(1, $7)`,
+                [pedido.id, m.item_id, m.produto_id, e.sku, m.filtro, m.rotulo, qtd]);
+            await registrar(e.sku, e.alocado, reservado, 'falta_realocar',
+                `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: faltam ${qtd}. Voltaram para a fila de alocação.`);
+        }
+    }
+    return avisos;
+}
+
 async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 20000 } = {}) {
     await garantirPendentes();
     const inicio = Date.now();
@@ -392,7 +504,15 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
         }
     });
 
-    const { n, com_erro } = await contarPendentes(pedido.id);
+    let { n, com_erro } = await contarPendentes(pedido.id);
+    // Conferência do total reservado no Zen x alocado pelo WMS (sobra devolve, falta volta para a fila)
+    let conferencia = [];
+    // Só confere quando esta rodada alocou algo, com a reserva ainda aberta no WMS (nunca depois de finalizar)
+    if (n === 0 && resultado.alocados > 0 && ['reserva_iniciada', 'estoque_alocado'].includes(pedido.etapa_separacao)) {
+        try { conferencia = await conferirReservaNoZen(pedido); }
+        catch (e) { console.error(`[conferencia-reserva] pedido ${pedido.numero_erp}:`, e?.response?.data || e.message); }
+        if (conferencia.some((c) => c.acao === 'falta_realocar')) ({ n, com_erro } = await contarPendentes(pedido.id));
+    }
     let pedidoCompleto = false;
     if (n === 0) {
         const { rows } = await pool.query(
@@ -402,7 +522,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
               RETURNING id`, [pedido.id]);
         pedidoCompleto = rows.length > 0;
     }
-    return { ...resultado, pendentes: n, comErro: com_erro, pedidoCompleto };
+    return { ...resultado, pendentes: n, comErro: com_erro, pedidoCompleto, conferencia };
 }
 
 const router = express.Router();
@@ -1068,7 +1188,13 @@ if (!pedido) {
 return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
 }
 const pend = await contarPendentes(pedido.id);
-res.json({ ...pedido, alocacoes_pendentes: pend.n, alocacoes_com_erro: pend.com_erro });
+let conferenciasZen = [];
+try {
+    await garantirConferencias();
+    conferenciasZen = (await pool.query(
+        `SELECT sku, esperado, reservado, acao, detalhe, criado_em FROM alocacao_conferencias WHERE pedido_id = $1 ORDER BY criado_em DESC LIMIT 20`, [pedido.id])).rows;
+} catch { /* aviso opcional */ }
+res.json({ ...pedido, alocacoes_pendentes: pend.n, alocacoes_com_erro: pend.com_erro, conferencias_zen: conferenciasZen });
 } catch (erro) {
 console.error(erro);
 res.status(500).json({ erro: 'Falha ao consultar ordem de separação' });

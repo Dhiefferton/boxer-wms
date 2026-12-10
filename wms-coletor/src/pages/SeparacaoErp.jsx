@@ -375,7 +375,8 @@ export default function SeparacaoErp() {
         try {
             for (let volta = 0; volta < 30; volta++) {
                 const r = await api.post(`/separacao-erp/${pedidoId}/alocar-pendentes`, {});
-                setAlocacao({ rodando: true, pendentes: r.pendentes, erros: r.erros || [] });
+                const avisosConf = (r.conferencia || []).map((c) => `${c.sku}: ${c.detalhe}`);
+                setAlocacao({ rodando: true, pendentes: r.pendentes, erros: [...(r.erros || []), ...avisosConf] });
                 if (r.pedidoCompleto || r.pendentes === 0) {
                     if (autoAlocRef.current.chave) autoAlocRef.current.feitos.add(autoAlocRef.current.chave);
                     setAlocacao(null);
@@ -854,6 +855,28 @@ export default function SeparacaoErp() {
                     </p>
                 </div>
             )}
+
+            {/* Conferência da reserva no Zen (10/12/2026): avisa o colaborador quando o Zen reservou a mais ou a menos */}
+            {pedido.conferencias_zen?.length > 0 && (() => {
+                const grave = pedido.conferencias_zen.some((c) => c.acao === 'sobra_nao_devolvida' || c.acao === 'falta_sem_solucao');
+                const rotulo = { sobra_devolvida: 'Corrigido', falta_realocar: 'Realocando', sobra_nao_devolvida: 'Precisa corrigir', falta_sem_solucao: 'Precisa corrigir' };
+                return (
+                    <div className="card" style={{ background: grave ? 'var(--danger-bg)' : 'var(--warning-bg)', border: `1px solid ${grave ? 'var(--danger-text)' : 'var(--warning-text, #b45309)'}` }}>
+                        <p style={{ fontSize: 13, fontWeight: 700, color: grave ? 'var(--danger-text)' : 'var(--warning-text, #b45309)' }}>
+                            ⚠ A reserva no ZenERP não bateu com o que foi separado
+                        </p>
+                        <ul style={{ fontSize: 12, margin: '6px 0 0 16px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {pedido.conferencias_zen.slice(0, 8).map((c, i) => (
+                                <li key={i}>
+                                    <b>{c.sku}</b> · {rotulo[c.acao] || c.acao} · {c.detalhe}
+                                    <span style={{ color: 'var(--text-muted)' }}> ({new Date(c.criado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })})</span>
+                                </li>
+                            ))}
+                        </ul>
+                        {grave && <p style={{ fontSize: 12, fontWeight: 600, margin: '6px 0 0', color: 'var(--danger-text)' }}>Avise o responsável: precisa ajustar a reserva no Zen antes de finalizar.</p>}
+                    </div>
+                );
+            })()}
 
             {proximaAcao === 'alocar-estoque' && (
                 <>
