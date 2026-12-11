@@ -32,6 +32,19 @@ const { flagAtiva } = require('./feature-flags');
 
 const OPERADOR_SISTEMA = 'Sistema (pedido cancelado no Zen)';
 
+// 11/12/2026 (pedido 53831, lente 402717): peça do almoxarifado separada por QUANTIDADE baixa a caixa
+// mestre (etiquetas_mestre). No cancelamento só entrava uma linha no histórico e o saldo da caixa não
+// voltava. Agora devolve à caixa o que o pedido ainda tem baixado nela (soma dos movimentos com
+// origem = este pedido; negativo = falta devolver). Idempotente: depois da devolução a soma fica 0.
+const SQL_ETIQUETA_A_DEVOLVER = `
+    SELECT em.produto_id, pr.sku, -SUM(mm.quantidade) AS devolver
+    FROM etiquetas_mestre_movimentos mm
+    JOIN etiquetas_mestre em ON em.id = mm.etiqueta_mestre_id
+    JOIN produtos pr ON pr.id = em.produto_id
+    WHERE mm.origem_tipo = 'pedido' AND mm.origem_id = $1
+    GROUP BY em.produto_id, pr.sku
+    HAVING SUM(mm.quantidade) < 0`;
+
 // Unidades 'separado' cuja última bipagem de separação foi nesse pedido.
 const SQL_UNIDADES_PRESAS = `
     SELECT us.id, us.numero_serie, us.produto_id
@@ -68,7 +81,8 @@ async function devolverSeriaisDoPedido(pool, pedido, operador = OPERADOR_SISTEMA
             [pedido.id]
         );
         const unidades = await client.query(`${SQL_UNIDADES_PRESAS} FOR UPDATE OF us`, [pedido.id]);
-        if (itens.rowCount === 0 && unidades.rowCount === 0) {
+        const etiquetas = await client.query(SQL_ETIQUETA_A_DEVOLVER, [pedido.id]).catch(() => ({ rows: [], rowCount: 0 }));
+        if (itens.rowCount === 0 && unidades.rowCount === 0 && etiquetas.rowCount === 0) {
             await client.query('ROLLBACK');
             return { nada: true };
         }
@@ -108,6 +122,19 @@ async function devolverSeriaisDoPedido(pool, pedido, operador = OPERADOR_SISTEMA
                      VALUES ($1, 'cancelamento_separacao', $2, 'pedido', $3, 'picking', $4)`,
                     [produtoId, restante, pedido.id, operador]
                 );
+            }
+        }
+
+        // caixa mestre do almoxarifado: volta o que a separação baixou
+        const caixas = [];
+        if (etiquetas.rowCount > 0) {
+            const { movimentarEtiquetaMestre } = require('./etiqueta-mestre');
+            for (const e of etiquetas.rows) {
+                const r = await movimentarEtiquetaMestre(client, {
+                    produtoId: e.produto_id, sku: e.sku, delta: Number(e.devolver), tipo: 'cancelamento_separacao',
+                    observacao: `Pedido ${ped.rows[0].numero_erp} cancelado no Zen`, operador, origemTipo: 'pedido', origemId: pedido.id,
+                });
+                caixas.push({ sku: e.sku, caixa: r.codigo, devolvido: Number(e.devolver), saldo: r.saldo });
             }
         }
 
@@ -164,6 +191,7 @@ async function devolverSeriaisDoPedido(pool, pedido, operador = OPERADOR_SISTEMA
             seriais: unidades.rows.map((u) => u.numero_serie),
             itens: itens.rowCount,
             contador,
+            caixas,
         };
     } catch (erro) {
         await client.query('ROLLBACK').catch(() => {});
@@ -185,6 +213,9 @@ async function varrerPedidosCancelados(pool, { limite = 20, operador = OPERADOR_
                AND (
                    EXISTS (SELECT 1 FROM itens_pedido ip WHERE ip.pedido_id = p.id AND ip.produto_id IS NOT NULL AND ip.quantidade_separada > 0)
                    OR EXISTS (SELECT 1 FROM (${SQL_UNIDADES_PRESAS.replace('$1', 'p.id')}) presas)
+                   OR EXISTS (SELECT 1 FROM etiquetas_mestre_movimentos mm
+                               WHERE mm.origem_tipo = 'pedido' AND mm.origem_id = p.id
+                               HAVING SUM(mm.quantidade) < 0)
                )
              ORDER BY p.criado_em
              LIMIT $1`,
@@ -196,11 +227,11 @@ async function varrerPedidosCancelados(pool, { limite = 20, operador = OPERADOR_
             try {
                 const r = await devolverSeriaisDoPedido(pool, pedido, operador);
                 if (r.pulou || r.nada) continue;
-                resultado.pedidos.push({ numeroErp: r.numeroErp, unidades: r.unidades, seriais: r.seriais, itens: r.itens, contador: r.contador });
+                resultado.pedidos.push({ numeroErp: r.numeroErp, unidades: r.unidades, seriais: r.seriais, itens: r.itens, contador: r.contador, caixas: r.caixas });
                 resultado.unidades += r.unidades;
                 console.log(
                     `[devolucao-cancelado] Pedido ${r.numeroErp} cancelado no Zen: ${r.unidades} serial(is) voltaram pro picking` +
-                    `${r.seriais.length ? ` (${r.seriais.join(', ')})` : ''}, ${r.itens} item(ns) zerado(s); contador: ${JSON.stringify(r.contador)}`
+                    `${r.seriais.length ? ` (${r.seriais.join(', ')})` : ''}, ${r.itens} item(ns) zerado(s); contador: ${JSON.stringify(r.contador)}; caixas: ${JSON.stringify(r.caixas)}`
                 );
             } catch (erro) {
                 resultado.erros += 1;
