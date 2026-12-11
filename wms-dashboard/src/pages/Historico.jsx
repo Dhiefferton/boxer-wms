@@ -44,6 +44,8 @@ const TIPO_COR = {
     devolucao_picking: 'var(--devolucao-text)',
     devolucao_alocacao_zen: 'var(--devolucao-text)',
     cancelamento_separacao: 'var(--success-text)',
+    op_consumo: 'var(--boxer-azul)',
+    op_producao: 'var(--success-text)',
 };
 
 function formatarLocal(tipo, enderecoCodigo, areaNome, numeroPedido, numeroNota, reservaZenId, numeroNotaDevolucao) {
@@ -292,7 +294,7 @@ export default function Historico() {
                                             padding: '3px 8px',
                                             borderRadius: 20,
                                             color: '#fff',
-                                            background: TIPO_COR[m.tipo] || 'var(--muted)',
+                                            background: TIPO_COR[m.tipo] || 'var(--text-muted)',
                                         }}
                                     >
                                         {TIPO_LABEL[m.tipo] || m.tipo}
@@ -312,10 +314,13 @@ export default function Historico() {
                                 <td style={{ padding: 10, fontSize: 13 }}>{m.pallet_etiqueta_codigo || '—'}</td>
                                 <td style={{ padding: 10, fontSize: 13, textAlign: 'right' }}>{m.quantidade}</td>
                                 <td style={{ padding: 10, fontSize: 13 }}>
-                                    {celulaLocal(m.origem_tipo, m.origem_endereco_codigo, m.origem_area_nome, m.origem_pedido_numero, m.origem_nota_numero, m.reserva_zen_id, m.origem_nota_devolucao_numero, m.origem_nota_erp_id, m.origem_nota_devolucao_erp_id)}
+                                    {m.tipo === 'op_producao' && !m.origem_tipo ? (m.op_numero || 'Ordem de produção')
+                                        : m.tipo === 'op_consumo' && m.origem_tipo === 'picking' && !m.origem_endereco_codigo ? 'Picking'
+                                        : celulaLocal(m.origem_tipo, m.origem_endereco_codigo, m.origem_area_nome, m.origem_pedido_numero, m.origem_nota_numero, m.reserva_zen_id, m.origem_nota_devolucao_numero, m.origem_nota_erp_id, m.origem_nota_devolucao_erp_id)}
                                 </td>
                                 <td style={{ padding: 10, fontSize: 13 }}>
-                                    {celulaLocal(m.destino_tipo, m.destino_endereco_codigo, m.destino_area_nome, m.destino_pedido_numero, null, m.reserva_zen_id)}
+                                    {m.tipo === 'op_consumo' && !m.destino_tipo ? (m.op_numero || 'Ordem de produção')
+                                        : celulaLocal(m.destino_tipo, m.destino_endereco_codigo, m.destino_area_nome, m.destino_pedido_numero, null, m.reserva_zen_id)}
                                 </td>
                                 <td style={{ padding: 10, fontSize: 13 }}>{m.operador || '—'}</td>
                             </tr>

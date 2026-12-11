@@ -89,6 +89,14 @@ router.get('/', async (req, res) => {
             `SELECT
                 m.id, m.tipo, m.quantidade, m.origem_tipo, m.origem_id, m.destino_tipo, m.destino_id, m.operador,
                 m.criado_em, m.numero_serie_snapshot, m.unidade_serializada_id, m.reserva_zen_id,
+                -- Ordem de produção (11/12/2026): número da OP que consumiu o componente / gerou o produto
+                CASE WHEN m.tipo = 'op_consumo' AND m.unidade_serializada_id IS NOT NULL THEN
+                       (SELECT o.numero FROM op_consumos c JOIN ordens_producao o ON o.id = c.op_id
+                         WHERE c.unidade_id = m.unidade_serializada_id ORDER BY o.criado_em DESC LIMIT 1)
+                     WHEN m.tipo = 'op_producao' AND m.unidade_serializada_id IS NOT NULL THEN
+                       (SELECT o.numero FROM op_producoes pr JOIN ordens_producao o ON o.id = pr.op_id
+                         WHERE pr.unidade_id = m.unidade_serializada_id ORDER BY o.criado_em DESC LIMIT 1)
+                END AS op_numero,
                 -- serial_zen / zen_stock_id (21/10/2026): linha do Zen usada na movimentacao (triangulacao com
                 -- o serial nosso). to_jsonb(m) em vez da coluna direta: a consulta nao quebra se a migracao ainda
                 -- nao rodou (volta null).
