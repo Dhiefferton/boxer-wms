@@ -229,6 +229,19 @@ function Produzir({ receitas, produtos, podeEditar, aoConcluir }) {
                 setAvisoRascunho(null);
                 carregarLista();
             } catch (e) {
+                if (e.dados?.finalizada) {
+                    // Esta OP já foi produzida (sobra do salvamento automático): começa uma OP nova limpa
+                    limparSeriais();
+                    setObservacao('');
+                    existeNoServidor.current = false;
+                    nomeSalvo.current = null;
+                    const novoId = novoIdRascunho();
+                    lsGravar(CHAVE_ID_RASCUNHO, novoId);
+                    setRascunhoId(novoId);
+                    setAvisoRascunho(e.message);
+                    carregarLista();
+                    return;
+                }
                 setAvisoRascunho(`Não consegui salvar esta OP em andamento no servidor (${e.message}). O que foi bipado continua na tela, mas não está salvo.`);
             }
         } else if (existeNoServidor.current) {
@@ -371,7 +384,7 @@ function Produzir({ receitas, produtos, podeEditar, aoConcluir }) {
         setEnviando(true);
         setMensagem(null);
         try {
-            const r = await api.post('/ordens-producao', { receitaId, quantidade: n, seriais, observacao });
+            const r = await api.post('/ordens-producao', { receitaId, quantidade: n, seriais, observacao, rascunhoId });
             setResultado(r);
             setEtqResultado(null);
             limparSeriais();

@@ -209,9 +209,35 @@ const SELECT_RASCUNHOS = `
     JOIN op_receitas r ON r.id = d.receita_id
     JOIN produtos pf ON pf.id = r.produto_final_id`;
 
+// 11/12/2026: rascunho cujos seriais JÁ foram todos consumidos numa OP produzida é sobra dessa OP
+// (ex.: o salvamento automático regravou o rascunho depois do "Produzir"). Some da lista e não volta.
+async function apagarRascunhosJaProduzidos(id = null) {
+    const { rows } = await pool.query(
+        `DELETE FROM op_rascunhos d
+          WHERE ($1::uuid IS NULL OR d.id = $1::uuid)
+            AND EXISTS (SELECT 1 FROM jsonb_each(d.seriais) e, jsonb_array_elements_text(e.value) s)
+            AND NOT EXISTS (
+                SELECT 1 FROM jsonb_each(d.seriais) e, jsonb_array_elements_text(e.value) s
+                 WHERE NOT EXISTS (SELECT 1 FROM op_consumos c WHERE c.numero_serie = s.value))
+        RETURNING d.id`,
+        [id]
+    );
+    return rows.map((r) => r.id);
+}
+async function opQueConsumiu(seriais) {
+    const lista = Object.values(seriais || {}).flat().map(String);
+    if (!lista.length) return null;
+    const { rows } = await pool.query(
+        `SELECT o.numero FROM op_consumos c JOIN ordens_producao o ON o.id = c.op_id WHERE c.numero_serie = ANY($1::text[]) ORDER BY o.criado_em DESC LIMIT 1`,
+        [lista]
+    );
+    return rows[0]?.numero || null;
+}
+
 // GET /ordens-producao/rascunhos - todas as OPs em andamento (de todos os computadores)
 router.get('/rascunhos', async (req, res) => {
     try {
+        await apagarRascunhosJaProduzidos().catch((e) => console.error('[OP] limpar rascunhos:', e.message));
         const { rows } = await pool.query(`${SELECT_RASCUNHOS} ORDER BY d.atualizado_em DESC LIMIT 200`);
         res.json(rows);
     } catch (erro) {
@@ -246,6 +272,16 @@ router.put('/rascunhos/:id', exigirCargo('recebimento_reposicao'), async (req, r
     try {
         const { rows: rec } = await pool.query(`SELECT 1 FROM op_receitas WHERE id = $1`, [receitaId]);
         if (rec.length === 0) return res.status(404).json({ erro: 'Receita não encontrada' });
+        // Todos os seriais já consumidos numa OP produzida: é sobra dessa OP, não regrava
+        const saneados = sanearSeriais(req.body?.seriais);
+        const lista = Object.values(saneados).flat();
+        if (lista.length) {
+            const { rows: cons } = await pool.query(`SELECT COUNT(DISTINCT numero_serie)::int AS n FROM op_consumos WHERE numero_serie = ANY($1::text[])`, [lista]);
+            if (cons[0].n >= new Set(lista).size) {
+                await pool.query(`DELETE FROM op_rascunhos WHERE id = $1`, [req.params.id]);
+                return res.status(409).json({ erro: `Esta OP já foi produzida (${await opQueConsumiu(saneados) || 'OP'}). Comece uma nova.`, finalizada: true });
+            }
+        }
         await pool.query(
             `INSERT INTO op_rascunhos (id, receita_id, quantidade, seriais, observacao, operador, computador)
              VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
@@ -253,7 +289,7 @@ router.put('/rascunhos/:id', exigirCargo('recebimento_reposicao'), async (req, r
                 receita_id = EXCLUDED.receita_id, quantidade = EXCLUDED.quantidade, seriais = EXCLUDED.seriais,
                 observacao = EXCLUDED.observacao, operador = EXCLUDED.operador, computador = EXCLUDED.computador,
                 atualizado_em = now()`,
-            [req.params.id, receitaId, quantidade, JSON.stringify(sanearSeriais(req.body?.seriais)),
+            [req.params.id, receitaId, quantidade, JSON.stringify(saneados),
                 observacao ? String(observacao).slice(0, 500) : null, req.usuario?.nome || null, computador]
         );
         res.json({ ok: true });
@@ -382,6 +418,7 @@ async function baixarDoLocal(client, unidade) {
 //   receita.quantidade_final unidades do produto final).
 router.post('/', exigirCargo('recebimento_reposicao'), async (req, res) => {
     const { receitaId, seriais, observacao } = req.body || {};
+    const rascunhoId = UUID_RE.test(String(req.body?.rascunhoId || '')) ? String(req.body.rascunhoId) : null;
     const vezes = Number(req.body?.quantidade);
     if (!receitaId || !Number.isInteger(vezes) || vezes < 1 || vezes > 500 || !seriais || typeof seriais !== 'object') {
         return res.status(400).json({ erro: 'Informe receitaId, quantidade (1 a 500) e os seriais dos componentes' });
@@ -540,6 +577,8 @@ router.post('/', exigirCargo('recebimento_reposicao'), async (req, res) => {
             }
         }
 
+        // O rascunho desta OP sai junto (na mesma transação)
+        if (rascunhoId) await client.query(`DELETE FROM op_rascunhos WHERE id = $1`, [rascunhoId]);
         await client.query('COMMIT');
         res.status(201).json({
             id: opId,
