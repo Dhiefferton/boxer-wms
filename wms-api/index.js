@@ -43,13 +43,15 @@ const { iniciarPollingZenErp } = require('./poller');
 const { iniciarAgendaInventario } = require('./agenda-inventario');
 
 const app = express();
-app.use(cors());
+app.use(cors({ exposedHeaders: ['Content-Disposition', 'x-ambiente'] }));
 // Limite padrao do express.json() e so 100kb - baixo demais pras fotos
 // de comprovacao (base64) enviadas por Separacao/Conferencia/Tarefas,
 // que mesmo comprimidas no coletor (max 1000px, JPEG 0.6) podem passar
 // disso em fotos com mais detalhe. Sem esse limite maior, o upload da
 // foto falha com "413 Payload Too Large".
 app.use(express.json({ limit: '10mb' }));
+// Homologação (Sankhya): "x-ambiente: homologacao" troca o banco desta requisição (ver tenant.js)
+app.use(require('./tenant').ambienteDaRequisicao);
 
 // /auth: login é público (a própria rota decide o que exige
 // sessão, ex.: /auth/me). Nunca colocar exigirLogin aqui.
