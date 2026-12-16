@@ -30,6 +30,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { exigirCargo } = require('../auth');
 const { flagAtiva } = require('../lib/feature-flags');
 
@@ -211,8 +212,8 @@ async function avancarEnvioSeCompleto(pedidoId, shipmentId, colaborador) {
         console.log(
             `[envio] Pedido ${pedidoId} foi o último do envio ${shipmentId} (${notasDoEnvio.length} nota(s)) a liberar embarque - avançando o envio sozinho no Zen (colaborador: ${colaborador}).`
         );
-        await zenErpPost(`/shipping/shipmentOpPrepare/${shipmentId}`, {});
-        await zenErpPost(`/shipping/shipmentOpApprove/${shipmentId}`, {});
+        await erp.expedicao.preparar(shipmentId);
+        await erp.expedicao.aprovar(shipmentId);
         console.log(`[envio] Envio ${shipmentId} finalizado/aprovado no Zen com sucesso.`);
     } catch (erro) {
         console.warn(

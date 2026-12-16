@@ -22,6 +22,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { exigirCargo } = require('../auth');
 const { flagAtiva } = require('../lib/feature-flags');
 const { trazerOrdensExternas } = require('./envio-assinatura');
@@ -128,7 +129,8 @@ router.post('/buscar', exigirCargo('conferente', 'picking'), async (req, res) =>
         };
 
         // 1) envios PREPARANDO ------------------------------------------------------------------
-        const respEnvios = await zen('/shipping/shipment', { q: 'status=="PREPARING"', max: MAX_ENVIOS, order: '-id' });
+        chamadas += 1;
+        const respEnvios = await erp.expedicao.envios({ q: 'status=="PREPARING"', max: MAX_ENVIOS, order: '-id' });
         const brutosEnvios = lista(respEnvios);
         // defesa: se o Zen ignorar o filtro, só entra envio que realmente está PREPARING
         const enviosZen = brutosEnvios.filter((s) => s?.id != null && (s.status === undefined || String(s.status).toUpperCase() === 'PREPARING'));

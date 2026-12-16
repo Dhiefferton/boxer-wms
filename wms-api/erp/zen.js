@@ -55,4 +55,14 @@ const estoque = {
     atualizarLinha: (stockId, dados) => zenErpPost(`/material/stockOpUpdate/${stockId}`, dados),
 };
 
-module.exports = { notasEntrada, cadastros, impressao, estoque };
+// Expedição: envios (shipment) do Zen
+const expedicao = {
+    /** Lista envios (ex.: { q: 'status=="PREPARING"', max, order }). */
+    envios: (params) => zenErpGet('/shipping/shipment', params),
+    /** GRAVA: "Finalizar" o envio (PREPARING -> PREPARED). */
+    preparar: (shipmentId) => zenErpPost(`/shipping/shipmentOpPrepare/${shipmentId}`, {}),
+    /** GRAVA: "Aprovar" o envio (PREPARED -> APPROVED). */
+    aprovar: (shipmentId) => zenErpPost(`/shipping/shipmentOpApprove/${shipmentId}`, {}),
+};
+
+module.exports = { notasEntrada, cadastros, impressao, estoque, expedicao };
