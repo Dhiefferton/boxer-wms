@@ -404,7 +404,16 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
     for (const r of validos.filter((x) => !x.por_quantidade)) {
         if (r.stock_id) {
             try {
-                const linha = (await zenErpGet('/material/stock', { q: `id==${r.stock_id}`, max: 1 })).data?.[0];
+                let linha = (await zenErpGet('/material/stock', { q: `id==${r.stock_id}`, max: 1 })).data?.[0];
+                // 16/12/2026: ao reservar (no Zen ou por fora) o Zen pode trocar o id da linha do serial.
+                // Sem a linha antiga, procura o mesmo serial do SKU e segue com a linha nova.
+                const serialZen = String(r.numero_serie || '').replace(/^#/, '').trim();
+                if (!linha && serialZen) {
+                    linha = (await zenErpGet('/material/stock', {
+                        q: `serial.code=='${serialZen.replace(/'/g, '')}';productPacking.product.code=='${r.sku}'`, max: 5,
+                    })).data?.find((l) => String(l.serial?.code || '').trim() === serialZen) || null;
+                    if (linha) await pool.query(`UPDATE alocacoes_zen_pendentes SET stock_id = $2 WHERE id = $1`, [r.id, linha.id]);
+                }
                 if (!linha) { await soltar(r.id, 'linha do serial não existe mais no Zen'); resultado.erros.push(`${r.sku} ${r.numero_serie || ''}: linha não existe mais no Zen`); continue; }
                 if (Number(linha.reservation?.id) === Number(pedido.reservation_id)) {
                     await pool.query(`UPDATE alocacoes_zen_pendentes SET alocado_em = now(), processando_ate = NULL, zen_stock_id = $2, erro = NULL WHERE id = $1`, [r.id, linha.id]);
