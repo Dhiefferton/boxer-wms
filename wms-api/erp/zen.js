@@ -18,4 +18,12 @@ const notasEntrada = {
     itensRecebimento: (params) => zenErpGet('/material/incomingListItem', params),
 };
 
-module.exports = { notasEntrada };
+// Cadastros: pessoas do ERP (clientes, transportadoras, vendedores, fornecedores)
+const cadastros = {
+    /** Lista pessoas (filtro RSQL em params.q; ex.: tags==shipping para transportadora). */
+    pessoas: (params) => zenErpGet('/catalog/person/person', params),
+    /** Uma pessoa pelo id do ERP. */
+    pessoa: (id) => zenErpGet(`/catalog/person/person/${id}`),
+};
+
+module.exports = { notasEntrada, cadastros };

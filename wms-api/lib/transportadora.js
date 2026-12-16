@@ -40,6 +40,7 @@
 // ============================================================
 
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (cadastros)
 const pool = require('../db');
 
 // Transportadora fixa por perfil de separação (30/11/2026, pedido do Dhiefferton: "todos os
@@ -178,7 +179,7 @@ return cachePessoaPorNome.get(chave);
 // versao) e o operador de busca por texto e "=ilike=" com curingas
 // "%texto%" (nao "=~*texto*", que nunca foi confirmado e tambem
 // nao existe nessa API).
-const resposta = await zenErpGet('/catalog/person/person', {
+const resposta = await erp.cadastros.pessoas({
 q: `tags!=inactive;fantasyName=ilike='%${nomeBusca}%';tags==shipping`,
 order: 'name',
 max: 5,
