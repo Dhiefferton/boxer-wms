@@ -73,6 +73,8 @@ const notasSaida = {
     porId: (id, params) => zenErpGet(`/fiscal/outgoingInvoice/${id}`, params),
     /** Itens das notas de saída (ex.: { q: 'invoice.id==123', max }). */
     itens: (params) => zenErpGet('/fiscal/outgoingInvoiceItem', params),
+    /** GRAVA: salva a nota inteira (PUT com o objeto completo, ex.: frete ou observação). */
+    salvar: (notaCompleta) => zenErpPost('/fiscal/outgoingInvoice', notaCompleta, 'PUT'),
 };
 
 // Romaneio (outgoingList) e volumes (leitura nesta parte)
@@ -81,6 +83,12 @@ const romaneio = {
     porId: (id) => zenErpGet(`/material/outgoingList/${id}`),
     /** Volumes de romaneios (ex.: { q: 'outgoingList.id==123' }). */
     volumes: (params) => zenErpGet('/material/volume', params),
+    /** GRAVA: cria volumes automaticamente (ex.: { quantity: 3 }). */
+    criarVolumes: (id, dados) => zenErpPost(`/material/outgoingListOpVolumeCreateAuto/${id}`, dados),
+    /** GRAVA: marca o romaneio como embalado (PACKED). */
+    embalar: (id) => zenErpPost(`/material/outgoingListOpPacked/${id}`, {}),
+    /** GRAVA: gera a nota fiscal de saída do romaneio (dados: perfil fiscal/série; {} = padrão). */
+    gerarNota: (id, dados = {}) => zenErpPost(`/material/outgoingListOpOutgoingInvoiceCreate/${id}`, dados),
 };
 
 module.exports = { notasEntrada, cadastros, impressao, estoque, expedicao, notasSaida, romaneio };

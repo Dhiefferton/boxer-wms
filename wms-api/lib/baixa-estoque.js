@@ -31,6 +31,7 @@
 //    BAIXA_ESTOQUE_SERIE_ID e BAIXA_ESTOQUE_OBSERVACAO.
 // ============================================================
 const { flagAtiva } = require('./feature-flags');
+const erp = require('../erp'); // camada única do ERP (romaneio, volumes e nota de saída)
 
 const PERFIL_FISCAL_BAIXA_ID = Number(process.env.BAIXA_ESTOQUE_PERFIL_FISCAL_ID) || 1003; // fiscalProfileOperation "BaixaEstoque"
 const SERIE_BAIXA_ID = Number(process.env.BAIXA_ESTOQUE_SERIE_ID) || 1007; // invoiceSeries CONTROLE/INTERNO (modelo 99)
@@ -107,7 +108,7 @@ async function totalDeUnidades(pool, pedidoId) {
     return Math.max(1, n);
 }
 
-// zen = { zenErpGet, zenErpPost } (injetado pra não criar dependência circular com o poller)
+// zen = { zenErpGet, zenErpPost } (injetado pelo poller; desde 16/12/2026 as chamadas vão pela camada única do ERP - erp/)
 // opcoes: { req, orcamentoMs } - orcamentoMs: não começa um passo novo depois desse tempo (a rota roda numa função
 // serverless; o que sobrar fica pro botão/poller)
 async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
@@ -141,9 +142,9 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
         const atual = await pool.query(`SELECT etapa_separacao FROM pedidos WHERE id = $1`, [pedido.id]);
         if (atual.rows[0]?.etapa_separacao === 'concluido_no_erp') return { status: 'concluido' };
 
-        const statusRomaneio = async () => (await zenErpGet(`/material/outgoingList/${romaneio}`)).data?.status;
+        const statusRomaneio = async () => (await erp.romaneio.porId(romaneio)).data?.status;
         const buscarNota = async () => {
-            const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `outgoingList.id==${romaneio}`, max: 1 });
+            const r = await erp.notasSaida.listar({ q: `outgoingList.id==${romaneio}`, max: 1 });
             const lista = Array.isArray(r.data) ? r.data : r.data?.data || [];
             return lista[0] || null;
         };
@@ -158,7 +159,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
             // ordem 49866 / romaneio 53689). Mesma ordem da Separacao normal (definir-volume antes de finalizar-romaneio).
             passo = 'criar volumes';
             const listarVolumes = async () => {
-                const r = await zenErpGet('/material/volume', { q: `outgoingList.id==${romaneio}` });
+                const r = await erp.romaneio.volumes({ q: `outgoingList.id==${romaneio}` });
                 return Array.isArray(r.data) ? r.data : r.data?.data || [];
             };
             let volumes = await listarVolumes();
@@ -176,7 +177,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
                 if (estourou()) return { status: 'pendente', passo, mensagem: 'Tempo esgotado; continua no próximo passo automático.' };
                 const quantidade = await totalDeUnidades(pool, pedido.id);
                 await chamarComVerificacao(
-                    () => zenErpPost(`/material/outgoingListOpVolumeCreateAuto/${romaneio}`, { quantity: quantidade }),
+                    () => erp.romaneio.criarVolumes(romaneio, { quantity: quantidade }),
                     async () => (await listarVolumes()).length > 0
                 );
                 volumes = await listarVolumes();
@@ -198,7 +199,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
                 }
                 if (estourou()) return { status: 'pendente', passo, mensagem: 'Tempo esgotado; continua no próximo passo automático.' };
                 await chamarComVerificacao(
-                    () => zenErpPost(`/material/outgoingListOpPacked/${romaneio}`, {}),
+                    () => erp.romaneio.embalar(romaneio),
                     async () => (await statusRomaneio()) === 'PACKED'
                 );
                 // o Zen pode demorar um instante para refletir o novo status: espera ate ~8s antes do proximo passo
@@ -213,7 +214,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
             passo = 'criar nota';
             if (estourou()) return { status: 'pendente', passo, mensagem: 'Tempo esgotado; continua no próximo passo automático.' };
             try {
-                const resp = await zenErpPost(`/material/outgoingListOpOutgoingInvoiceCreate/${romaneio}`, {
+                const resp = await erp.romaneio.gerarNota(romaneio, {
                     fiscalProfileOperationId: PERFIL_FISCAL_BAIXA_ID,
                     invoiceSeriesId: SERIE_BAIXA_ID,
                 });
@@ -236,7 +237,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
 
         // 4. Confere perfil/série e grava a observação
         passo = 'observação da nota';
-        let completa = (await zenErpGet(`/fiscal/outgoingInvoice/${nota.id}`)).data;
+        let completa = (await erp.notasSaida.porId(nota.id)).data;
         const perfilId = Number(completa?.fiscalProfileOperation?.id);
         const serieId = Number(completa?.invoiceSeries?.id);
         if (perfilId !== PERFIL_FISCAL_BAIXA_ID || serieId !== SERIE_BAIXA_ID) {
@@ -247,8 +248,8 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
             };
         }
         if ((completa?.properties?.comments || '') !== OBSERVACAO_BAIXA) {
-            await zenErpPost('/fiscal/outgoingInvoice', { ...completa, properties: { ...(completa.properties || {}), comments: OBSERVACAO_BAIXA } }, 'PUT');
-            completa = (await zenErpGet(`/fiscal/outgoingInvoice/${nota.id}`)).data;
+            await erp.notasSaida.salvar({ ...completa, properties: { ...(completa.properties || {}), comments: OBSERVACAO_BAIXA } });
+            completa = (await erp.notasSaida.porId(nota.id)).data;
             if ((completa?.properties?.comments || '') !== OBSERVACAO_BAIXA) {
                 return { status: 'pendente', passo, notaId: nota.id, mensagem: `A nota ${nota.id} foi criada, mas não consegui gravar a observação - preencha no Zen.` };
             }
@@ -263,7 +264,7 @@ async function concluirBaixaEstoque(pool, zen, pedidoId, opcoes = {}) {
         try {
             const { rows: r } = await pool.query(`SELECT outgoing_list_id FROM pedidos WHERE id = $1`, [pedidoId]);
             if (r[0]?.outgoing_list_id) {
-                const st = (await zen.zenErpGet(`/material/outgoingList/${r[0].outgoing_list_id}`)).data?.status;
+                const st = (await erp.romaneio.porId(r[0].outgoing_list_id)).data?.status;
                 extra = ` [status atual do romaneio no Zen: ${st ?? 'desconhecido'}]`;
             }
         } catch (_) {

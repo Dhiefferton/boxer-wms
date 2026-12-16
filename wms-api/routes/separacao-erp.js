@@ -2169,7 +2169,7 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 // 03/12/2026 (ordem 52770): romaneio que já passou de EMBALADO no Zen (faturado/expedido,
 // feito por fora) também conta como finalizado - antes só 'PACKED' e a ordem ficava presa.
 await chamarComVerificacao(
-() => zenErpPost(`/material/outgoingListOpPacked/${pedido.outgoing_list_id}`, {}),
+() => erp.romaneio.embalar(pedido.outgoing_list_id),
 () => erp.romaneio.porId(pedido.outgoing_list_id).then((r) => r.data?.status),
 (st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'PICKED', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
 );
@@ -2204,7 +2204,7 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 }
 
 await chamarComVerificacao(
-() => zenErpPost(`/material/outgoingListOpVolumeCreateAuto/${pedido.outgoing_list_id}`, { quantity: quantidade }),
+() => erp.romaneio.criarVolumes(pedido.outgoing_list_id, { quantity: quantidade }),
 () => erp.romaneio.porId(pedido.outgoing_list_id).then((r) => r.data?.status),
 // 03/12/2026: romaneio já embalado/faturado por fora no Zen também segue (não prende a ordem)
 (st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
@@ -2259,7 +2259,7 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 
 let notaId = null;
 try {
-const respostaNota = await zenErpPost(`/material/outgoingListOpOutgoingInvoiceCreate/${pedido.outgoing_list_id}`, {});
+const respostaNota = await erp.romaneio.gerarNota(pedido.outgoing_list_id, {});
 const dadosNota = respostaNota.data;
 notaId = Array.isArray(dadosNota) ? dadosNota[0]?.id : dadosNota?.id;
 } catch (erroChamada) {
@@ -2287,7 +2287,7 @@ notaId = notaExistente.id;
 if (notaId) {
 const notaCompleta = await erp.notasSaida.porId(notaId);
 if (notaCompleta.data?.freightType !== 'ISSUER') {
-await zenErpPost(`/fiscal/outgoingInvoice`, { ...notaCompleta.data, freightType: 'ISSUER' }, 'PUT');
+await erp.notasSaida.salvar({ ...notaCompleta.data, freightType: 'ISSUER' });
 }
 }
 

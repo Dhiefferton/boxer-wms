@@ -6,7 +6,7 @@
 //   - produção    → ZenERP (adaptador erp/zen.js, que usa o cliente de sempre: poller.js)
 //   - homologação → Sankhya quando existir; até lá, bloqueado com aviso claro
 // Migração aos poucos, um assunto por vez, sem mudar o comportamento da produção.
-// Assuntos já migrados: notasEntrada, cadastros, impressao, estoque, expedicao, notasSaida e romaneio (leitura).
+// Assuntos já migrados: notasEntrada, cadastros, impressao, estoque, expedicao, notasSaida, romaneio.
 // ============================================================
 const { emHomologacao } = require('../tenant');
 const zen = require('./zen');
