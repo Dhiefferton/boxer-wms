@@ -13,6 +13,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const { emHomologacao } = require('../tenant');
 
 const router = express.Router();
 
@@ -77,6 +78,11 @@ router.post('/medidas', async (req, res) => {
         res.status(500).json({ erro: 'Falha ao ler as medidas no WMS' });
     }
 });
+
+// Homologação (16/12/2026): as notas vêm do Zen, que fica bloqueado - responde claro
+router.use('/notas', (req, res, next) => (emHomologacao()
+    ? res.status(409).json({ erro: 'Homologação: a busca de notas não usa o Zen (o ERP de teste será o Sankhya, que ainda não está ligado).' })
+    : next()));
 
 router.get('/notas', async (req, res) => {
     try {

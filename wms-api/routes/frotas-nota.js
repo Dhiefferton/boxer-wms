@@ -13,6 +13,7 @@
 // (compra) - o boxer-frotas não sabe de antemão qual dos dois tipos é.
 const express = require('express');
 const { zenErpGet } = require('../poller');
+const { emHomologacao } = require('../tenant');
 
 const router = express.Router();
 
@@ -73,6 +74,9 @@ router.get('/nota', async (req, res) => {
     if (!process.env.FROTAS_API_SECRET || auth !== esperado) {
         return res.status(401).json({ erro: 'Não autorizado' });
     }
+
+    // Homologação (16/12/2026): Zen bloqueado - responde claro em vez de "nota não encontrada"
+    if (emHomologacao()) return res.status(409).json({ erro: 'Homologação: a busca de notas não usa o Zen (o ERP de teste será o Sankhya, que ainda não está ligado).' });
 
     const faltando = OBRIGATORIAS.filter((chave) => !process.env[chave]);
     if (faltando.length > 0) {
