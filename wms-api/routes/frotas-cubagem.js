@@ -13,6 +13,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (notas de entrada)
 const { emHomologacao } = require('../tenant');
 
 const router = express.Router();
@@ -86,7 +87,7 @@ router.use('/notas', (req, res, next) => (emHomologacao()
 
 router.get('/notas', async (req, res) => {
     try {
-        const r = await zenErpGet('/fiscal/incomingInvoice', { q: `fiscalProfilePerson.id==${FISCAL_PROFILE_PERSON_EXTERIOR}`, order: '-date', max: 50 });
+        const r = await erp.notasEntrada.listar({ q: `fiscalProfilePerson.id==${FISCAL_PROFILE_PERSON_EXTERIOR}`, order: '-date', max: 50 });
         const notas = lista(r.data)
             .filter((n) => !n.date || new Date(n.date) >= DATA_CORTE)
             .map((n) => ({ id: n.id, numero: n.number, data: n.date, fornecedor: n.person?.description || n.person?.codeConversionList?.description || null }));
@@ -101,7 +102,7 @@ router.get('/notas/:id/itens', async (req, res) => {
     const id = String(req.params.id || '').replace(/\D/g, '');
     if (!id) return res.status(400).json({ erro: 'Nota inválida' });
     try {
-        const r = await zenErpGet('/fiscal/incomingInvoiceItem', { q: `invoice.id==${id}`, max: 200 });
+        const r = await erp.notasEntrada.itens({ q: `invoice.id==${id}`, max: 200 });
         const porSku = new Map();
         const semCodigo = [];
         for (const it of lista(r.data)) {

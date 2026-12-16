@@ -77,6 +77,7 @@
 // ============================================================
 const express = require('express');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (notas de entrada)
 const pool = require('../db');
 const { registrarMovimento } = require('../ledger');
 const { exigirCargo } = require('../auth');
@@ -535,7 +536,7 @@ router.get('/debug/buscar', exigirCargo('admin'), async (req, res) => {
         return res.status(400).json({ erro: 'Informe ?numero=<número da nota de devolução no ZenERP>' });
     }
     try {
-        const resposta = await zenErpGet('/fiscal/incomingInvoice', { q: `number==${numero}` });
+        const resposta = await erp.notasEntrada.listar({ q: `number==${numero}` });
         const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
         res.json({ encontradas: lista.length, notas: lista });
     } catch (erro) {
@@ -580,7 +581,7 @@ router.get('/', async (req, res) => {
     }
 
     try {
-        const resposta = await zenErpGet('/fiscal/incomingInvoice', {
+        const resposta = await erp.notasEntrada.listar({
             q: filtroFiscal,
             order: '-date',
             max: 50,
@@ -657,8 +658,8 @@ router.get('/:id/itens', async (req, res) => {
     const client = await pool.connect();
     try {
         const [respostaNota, respostaItens] = await Promise.all([
-            zenErpGet(`/fiscal/incomingInvoice/${req.params.id}`),
-            zenErpGet('/fiscal/incomingInvoiceItem', { q: `invoice.id==${req.params.id}`, max: 200 }),
+            erp.notasEntrada.porId(req.params.id),
+            erp.notasEntrada.itens({ q: `invoice.id==${req.params.id}`, max: 200 }),
         ]);
 
         const nota = respostaNota.data;

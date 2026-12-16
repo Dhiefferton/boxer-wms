@@ -13,6 +13,7 @@
 // (compra) - o boxer-frotas não sabe de antemão qual dos dois tipos é.
 const express = require('express');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (notas de entrada)
 const { emHomologacao } = require('../tenant');
 
 const router = express.Router();
@@ -30,8 +31,8 @@ function extrairLista(respostaData) {
 // produto.netWeightKg). Por isso somamos quantidade x peso unitário do
 // produto em cada item da nota pra chegar no peso total.
 async function calcularPesoLiquido(tipo, invoiceId) {
-    const path = tipo === 'saida' ? '/fiscal/outgoingInvoiceItem' : '/fiscal/incomingInvoiceItem';
-    const resposta = await zenErpGet(path, { q: `invoice.id==${invoiceId}`, max: 200 });
+    const filtro = { q: `invoice.id==${invoiceId}`, max: 200 };
+    const resposta = tipo === 'saida' ? await zenErpGet('/fiscal/outgoingInvoiceItem', filtro) : await erp.notasEntrada.itens(filtro);
     const itens = extrairLista(resposta.data);
 
     let pesoTotal = 0;
@@ -96,7 +97,7 @@ router.get('/nota', async (req, res) => {
             return res.json({ tipo: 'saida', numero, ...montarCampos(notaSaida, 'saida', peso) });
         }
 
-        const respostaEntrada = await zenErpGet('/fiscal/incomingInvoice', { q: `number==${numero}` }).catch(() => null);
+        const respostaEntrada = await erp.notasEntrada.listar({ q: `number==${numero}` }).catch(() => null);
         const notaEntrada = extrairLista(respostaEntrada?.data)[0];
         if (notaEntrada) {
             const peso = await calcularPesoLiquido('entrada', notaEntrada.id).catch(() => null);

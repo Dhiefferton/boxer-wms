@@ -1,0 +1,21 @@
+// ============================================================
+// erp/zen.js — Adaptador ZenERP da camada única do ERP (ver erp/index.js)
+// ============================================================
+// Mesmas chamadas de antes (mesmo cliente, mesmos parâmetros, mesma resposta do axios),
+// só agrupadas por assunto. Mudar aqui é mudar a produção.
+// ============================================================
+const { zenErpGet } = require('../poller');
+
+// Notas fiscais de entrada (NF de importação, devolução, Frotas/Cubagem, planilhas)
+const notasEntrada = {
+    /** Lista notas de entrada (filtro RSQL do Zen em params.q, max, order...). */
+    listar: (params) => zenErpGet('/fiscal/incomingInvoice', params),
+    /** Uma nota de entrada pelo id do ERP. */
+    porId: (id) => zenErpGet(`/fiscal/incomingInvoice/${id}`),
+    /** Itens fiscais de notas de entrada (ex.: { q: 'invoice.id==123', max: 200 }). */
+    itens: (params) => zenErpGet('/fiscal/incomingInvoiceItem', params),
+    /** Itens da lista de recebimento (endereço/lote do que entrou no estoque). */
+    itensRecebimento: (params) => zenErpGet('/material/incomingListItem', params),
+};
+
+module.exports = { notasEntrada };

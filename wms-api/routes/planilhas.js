@@ -24,6 +24,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (notas de entrada)
 
 const router = express.Router();
 
@@ -38,7 +39,7 @@ async function completarNumeros() {
     if (!rows.length) return;
     try {
         const ids = rows.map((r) => r.numero_erp_id).join(',');
-        const r = await zenErpGet('/fiscal/incomingInvoice', { q: `id=in=(${ids})`, max: 100 });
+        const r = await erp.notasEntrada.listar({ q: `id=in=(${ids})`, max: 100 });
         const lista = Array.isArray(r.data) ? r.data : r.data?.data || [];
         const comNumero = lista.filter((n) => n?.id && n.number);
         if (!comNumero.length) return;

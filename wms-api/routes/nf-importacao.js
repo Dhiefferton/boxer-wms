@@ -15,6 +15,7 @@
 // ============================================================
 const express = require('express');
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (notas de entrada)
 const pool = require('../db');
 const { criarPalletRecebimento } = require('./recebimento');
 const { exigirCargo } = require('../auth');
@@ -178,7 +179,7 @@ async function vinculosDasNotas(lista) {
             while (i < alvo.length && Date.now() < fim) {
                 const n = alvo[i]; i += 1;
                 try {
-                    const r = await zenErpGet(`/fiscal/incomingInvoice/${n.id}`);
+                    const r = await erp.notasEntrada.porId(n.id);
                     const mae = maeDaNota(r.data?.data || r.data);
                     novos.push({ id: n.id, numero: n.number, mae });
                     conhecidos.set(String(n.id), mae);
@@ -223,7 +224,7 @@ router.get('/', async (req, res) => {
     if (!checarConfiguracaoZenErp(res)) return;
 
     try {
-        const resposta = await zenErpGet('/fiscal/incomingInvoice', {
+        const resposta = await erp.notasEntrada.listar({
             q: `fiscalProfilePerson.id==${FISCAL_PROFILE_PERSON_EXTERIOR}`,
             order: '-date',
             max: 50,
@@ -295,8 +296,8 @@ router.get('/:id/itens', async (req, res) => {
     const client = await pool.connect();
     try {
         const [respostaNota, respostaItens] = await Promise.all([
-            zenErpGet(`/fiscal/incomingInvoice/${req.params.id}`),
-            zenErpGet('/fiscal/incomingInvoiceItem', { q: `invoice.id==${req.params.id}`, max: 200 }),
+            erp.notasEntrada.porId(req.params.id),
+            erp.notasEntrada.itens({ q: `invoice.id==${req.params.id}`, max: 200 }),
         ]);
 
         const nota = respostaNota.data;
@@ -523,7 +524,7 @@ async function tentarControleLotePorRomaneio({ notaId, sku, numeroNf, modelo }, 
             const erpId = nota.rows[0]?.numero_erp_id;
             if (!erpId) return { gravou: false, motivo: 'nota sem numero_erp_id no WMS' };
 
-            const respNf = await zenErpGet(`/fiscal/incomingInvoice/${erpId}`);
+            const respNf = await erp.notasEntrada.porId(erpId);
             const dadosNf = respNf.data?.data || respNf.data || {};
             cache.romaneioId = dadosNf.incomingList?.id ?? null;
             cache.camposParecidos = Object.keys(dadosNf).filter((k) => /list|romaneio/i.test(k));
@@ -536,7 +537,7 @@ async function tentarControleLotePorRomaneio({ notaId, sku, numeroNf, modelo }, 
             };
         }
 
-        const respItens = await zenErpGet('/material/incomingListItem', {
+        const respItens = await erp.notasEntrada.itensRecebimento({
             q: `incomingList.id==${romaneioId};productPacking.product.code==${sku}`,
             max: 200,
         });
@@ -641,7 +642,7 @@ async function capturarControleLote({ notaId, sku, numeroNf, modelo, quantidadeR
             if (gravou) return;
         }
 
-        const resposta = await zenErpGet('/material/incomingListItem', {
+        const resposta = await erp.notasEntrada.itensRecebimento({
             q: `productPacking.product.code==${sku}`,
             order: '-incomingList.id',
             max: 200,
