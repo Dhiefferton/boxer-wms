@@ -23,7 +23,12 @@ function ambienteDaRequisicao(req, res, next) {
         const [tipo, token] = String(req.headers.authorization || '').split(' ');
         if (tipo === 'Bearer' && token) usuario = require('./auth').verificarToken(token);
     } catch { /* token inválido: as rotas respondem 401 normalmente */ }
-    if (homologacaoConfigurada() && usuario?.cargo === 'admin') {
+    // Chamada do Boxer Operações para o Frotas (Custo de Viagem e Cubagem, 16/12/2026): vem com o segredo
+    // FROTAS_API_SECRET, não com login de colaborador; o Operações só manda o cabeçalho quando o admin
+    // está na homologação.
+    const sistemaFrotas = !!process.env.FROTAS_API_SECRET && /^\/frotas(\/|$)/.test(req.path || '')
+        && String(req.headers.authorization || '') === `Bearer ${process.env.FROTAS_API_SECRET}`;
+    if (homologacaoConfigurada() && (usuario?.cargo === 'admin' || sistemaFrotas)) {
         res.set('x-ambiente', 'homologacao');
         return armazem.run({ tenant: 'homologacao' }, () => next());
     }
