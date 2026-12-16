@@ -123,9 +123,14 @@ router.post('/buscar', exigirCargo('conferente', 'picking'), async (req, res) =>
 
         let chamadas = 0;
         const avisos = [];
+        // contador de chamadas ao ERP (camada única do ERP: cada caminho vira a função do assunto)
+        const LEITURAS = {
+            '/fiscal/outgoingInvoice': (params) => erp.notasSaida.listar(params),
+            '/material/volume': (params) => erp.romaneio.volumes(params),
+        };
         const zen = async (caminho, params) => {
             chamadas += 1;
-            return zenErpGet(caminho, params);
+            return LEITURAS[caminho] ? LEITURAS[caminho](params) : zenErpGet(caminho, params);
         };
 
         // 1) envios PREPARANDO ------------------------------------------------------------------
@@ -338,7 +343,7 @@ router.post('/trazer-ordem', exigirCargo('conferente', 'picking'), async (req, r
         }
 
         // o envio vem da nota no Zen (fonte da verdade)
-        const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `outgoingList.id==${romaneio}`, max: 20 });
+        const r = await erp.notasSaida.listar({ q: `outgoingList.id==${romaneio}`, max: 20 });
         const nota = lista(r).find((n) => n?.shipment?.id != null && !NOTA_FORA.has(String(n.status || '').toUpperCase()));
         if (!nota) return res.status(409).json({ erro: 'Essa nota não está em nenhum envio no Zen (ou foi cancelada).' });
         const envioId = String(nota.shipment.id);

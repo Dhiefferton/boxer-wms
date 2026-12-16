@@ -2170,7 +2170,7 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 // feito por fora) também conta como finalizado - antes só 'PACKED' e a ordem ficava presa.
 await chamarComVerificacao(
 () => zenErpPost(`/material/outgoingListOpPacked/${pedido.outgoing_list_id}`, {}),
-() => zenErpGet(`/material/outgoingList/${pedido.outgoing_list_id}`).then((r) => r.data?.status),
+() => erp.romaneio.porId(pedido.outgoing_list_id).then((r) => r.data?.status),
 (st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'PICKED', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
 );
 
@@ -2205,12 +2205,12 @@ return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: 
 
 await chamarComVerificacao(
 () => zenErpPost(`/material/outgoingListOpVolumeCreateAuto/${pedido.outgoing_list_id}`, { quantity: quantidade }),
-() => zenErpGet(`/material/outgoingList/${pedido.outgoing_list_id}`).then((r) => r.data?.status),
+() => erp.romaneio.porId(pedido.outgoing_list_id).then((r) => r.data?.status),
 // 03/12/2026: romaneio já embalado/faturado por fora no Zen também segue (não prende a ordem)
 (st) => !!st && !['OPEN', 'NEW', 'PENDING', 'PICKING', 'CANCELED', 'CANCELLED'].includes(String(st).toUpperCase())
 );
 
-const respostaVolumes = await zenErpGet('/material/volume', {
+const respostaVolumes = await erp.romaneio.volumes({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 });
 const volumesCriados = respostaVolumes.data || [];
@@ -2271,7 +2271,7 @@ for (let tentativa = 0; tentativa < 3; tentativa++) {
 if (tentativa > 0) {
 await aguardar(2000);
 }
-const resposta = await zenErpGet('/fiscal/outgoingInvoice', {
+const resposta = await erp.notasSaida.listar({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 max: 1,
 }).catch(() => null);
@@ -2285,7 +2285,7 @@ notaId = notaExistente.id;
 }
 
 if (notaId) {
-const notaCompleta = await zenErpGet(`/fiscal/outgoingInvoice/${notaId}`);
+const notaCompleta = await erp.notasSaida.porId(notaId);
 if (notaCompleta.data?.freightType !== 'ISSUER') {
 await zenErpPost(`/fiscal/outgoingInvoice`, { ...notaCompleta.data, freightType: 'ISSUER' }, 'PUT');
 }

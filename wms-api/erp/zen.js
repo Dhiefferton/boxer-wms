@@ -65,4 +65,22 @@ const expedicao = {
     aprovar: (shipmentId) => zenErpPost(`/shipping/shipmentOpApprove/${shipmentId}`, {}),
 };
 
-module.exports = { notasEntrada, cadastros, impressao, estoque, expedicao };
+// Notas fiscais de saída (leitura nesta parte)
+const notasSaida = {
+    /** Lista notas de saída (filtro RSQL em params.q: número, romaneio, envio, data...). */
+    listar: (params) => zenErpGet('/fiscal/outgoingInvoice', params),
+    /** Uma nota de saída pelo id do ERP. */
+    porId: (id, params) => zenErpGet(`/fiscal/outgoingInvoice/${id}`, params),
+    /** Itens das notas de saída (ex.: { q: 'invoice.id==123', max }). */
+    itens: (params) => zenErpGet('/fiscal/outgoingInvoiceItem', params),
+};
+
+// Romaneio (outgoingList) e volumes (leitura nesta parte)
+const romaneio = {
+    /** Um romaneio pelo id (status: PREPARING, PACKED...). */
+    porId: (id) => zenErpGet(`/material/outgoingList/${id}`),
+    /** Volumes de romaneios (ex.: { q: 'outgoingList.id==123' }). */
+    volumes: (params) => zenErpGet('/material/volume', params),
+};
+
+module.exports = { notasEntrada, cadastros, impressao, estoque, expedicao, notasSaida, romaneio };

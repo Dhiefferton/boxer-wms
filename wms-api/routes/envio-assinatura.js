@@ -22,6 +22,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { exigirCargo } = require('../auth');
 const { flagAtiva } = require('../lib/feature-flags');
 
@@ -68,7 +69,7 @@ async function notasDoEnvioNoZen(shipmentId) {
     const hit = cacheNotas.get(chave);
     if (hit && Date.now() - hit.em < CACHE_MS) return hit.notas;
     try {
-        const resposta = await zenErpGet('/fiscal/outgoingInvoice', { q: `shipment.id==${shipmentId}`, max: 200 });
+        const resposta = await erp.notasSaida.listar({ q: `shipment.id==${shipmentId}`, max: 200 });
         const lista = resposta.data?.data || resposta.data || [];
         if (!Array.isArray(lista) || lista.length === 0) return null;
         const notas = lista.map((n) => ({
@@ -266,7 +267,7 @@ async function descobrirEnvioDosPedidos(pedidos) {
             const p = alvo[i];
             i += 1;
             try {
-                const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `outgoingList.id==${p.outgoing_list_id}`, max: 5 });
+                const r = await erp.notasSaida.listar({ q: `outgoingList.id==${p.outgoing_list_id}`, max: 5 });
                 const notas = r.data?.data || r.data || [];
                 const envioId = (Array.isArray(notas) ? notas : []).map((n) => n?.shipment?.id).find(Boolean) ?? null;
                 if (envioId) {
@@ -440,7 +441,7 @@ async function vincularEnvio(envioId) {
     const busca = { envio: Number(envioId), notasNoZen: 0, ordensVinculadas: 0, semOrdemLocal: 0, erro: null };
     try {
         cacheNotas.delete(String(envioId));
-        const resposta = await zenErpGet('/fiscal/outgoingInvoice', { q: `shipment.id==${envioId}`, max: 200 });
+        const resposta = await erp.notasSaida.listar({ q: `shipment.id==${envioId}`, max: 200 });
         const lista = resposta.data?.data || resposta.data || [];
         const notas = Array.isArray(lista) ? lista : [];
         busca.notasNoZen = notas.length;

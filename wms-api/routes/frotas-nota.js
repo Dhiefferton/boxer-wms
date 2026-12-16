@@ -32,7 +32,7 @@ function extrairLista(respostaData) {
 // produto em cada item da nota pra chegar no peso total.
 async function calcularPesoLiquido(tipo, invoiceId) {
     const filtro = { q: `invoice.id==${invoiceId}`, max: 200 };
-    const resposta = tipo === 'saida' ? await zenErpGet('/fiscal/outgoingInvoiceItem', filtro) : await erp.notasEntrada.itens(filtro);
+    const resposta = tipo === 'saida' ? await erp.notasSaida.itens(filtro) : await erp.notasEntrada.itens(filtro);
     const itens = extrairLista(resposta.data);
 
     let pesoTotal = 0;
@@ -90,7 +90,7 @@ router.get('/nota', async (req, res) => {
     }
 
     try {
-        const respostaSaida = await zenErpGet('/fiscal/outgoingInvoice', { q: `number==${numero}` }).catch(() => null);
+        const respostaSaida = await erp.notasSaida.listar({ q: `number==${numero}` }).catch(() => null);
         const notaSaida = extrairLista(respostaSaida?.data)[0];
         if (notaSaida) {
             const peso = await calcularPesoLiquido('saida', notaSaida.id).catch(() => null);

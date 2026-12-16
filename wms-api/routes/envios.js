@@ -35,6 +35,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const volumesWms = require('../lib/volumes-wms');
 
 const router = express.Router();
@@ -212,7 +213,7 @@ async function pesosDasNotas(nfIds) {
         const lote = ids.slice(i, i + 40);
         let pagina = 0;
         for (;;) {
-            const r = await zenErpGet('/fiscal/outgoingInvoiceItem', { q: `invoice.id=in=(${lote.join(',')})`, max: 500, first: pagina * 500 });
+            const r = await erp.notasSaida.itens({ q: `invoice.id=in=(${lote.join(',')})`, max: 500, first: pagina * 500 });
             const itens = Array.isArray(r.data) ? r.data : (r.data?.data || []);
             for (const it of itens) {
                 const nf = Number(it.invoice?.id ?? it.outgoingInvoice?.id);
@@ -260,7 +261,7 @@ async function completarPesosDoEnvio(envioId, forcar = false) {
 }
 
 async function lerDetalheNota(nfId) {
-    const r = await zenErpGet(`/fiscal/outgoingInvoice/${nfId}`, {});
+    const r = await erp.notasSaida.porId(nfId);
     return r.data?.data || r.data || null;
 }
 
@@ -329,7 +330,7 @@ function sincronizarNotas({ forcar = false, orcamentoMs = 9000 } = {}) {
                 if (Date.now() > fim) { completo = false; break; }
                 const lista = [];
                 for (let first = 0; first < 2000; first += 100) {
-                    const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `date=ge=${dia};date=le=${dia}`, first, max: 100 });
+                    const r = await erp.notasSaida.listar({ q: `date=ge=${dia};date=le=${dia}`, first, max: 100 });
                     const pagina = r.data?.data || r.data || [];
                     if (!Array.isArray(pagina)) break;
                     lista.push(...pagina);
@@ -609,7 +610,7 @@ router.post('/notas/buscar', async (req, res) => {
     const numero = String(req.body?.numero || '').replace(/\D/g, '');
     if (!numero) return res.status(400).json({ erro: 'Informe o número da nota.' });
     try {
-        const r = await zenErpGet('/fiscal/outgoingInvoice', { q: `number==${numero}`, first: 0, max: 20 });
+        const r = await erp.notasSaida.listar({ q: `number==${numero}`, first: 0, max: 20 });
         const achadas = (r.data?.data || r.data || []).filter((n) => n?.id && String(primeiro(n.number, n.invoiceNumber, n.documentNumber)) === numero);
         if (!achadas.length) return res.status(404).json({ erro: `Não achei a nota ${numero} no Zen.` });
         const lidas = [];

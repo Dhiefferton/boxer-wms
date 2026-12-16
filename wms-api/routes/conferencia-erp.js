@@ -172,7 +172,7 @@ async function avancarEnvioSeCompleto(pedidoId, shipmentId, colaborador) {
         // que a propria tela de Envios usa em "Notas fiscais de saida").
         // Cada nota aponta pro romaneio (outgoingList) de onde nasceu,
         // que e o mesmo outgoing_list_id guardado em pedidos.
-        const respostaNotasDoEnvio = await zenErpGet('/fiscal/outgoingInvoice', {
+        const respostaNotasDoEnvio = await erp.notasSaida.listar({
             q: `shipment.id==${shipmentId}`,
             max: 200,
         });
@@ -254,7 +254,7 @@ if (!pedido) {
 return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
 }
 
-const respostaVolumes = await zenErpGet('/material/volume', {
+const respostaVolumes = await erp.romaneio.volumes({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 });
 const volumesReais = respostaVolumes.data || [];
@@ -303,7 +303,7 @@ return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
 }
 
 // Confirma que esse volume pertence de verdade a esse romaneio
-const respostaVolumes = await zenErpGet('/material/volume', {
+const respostaVolumes = await erp.romaneio.volumes({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 });
 const volumesReais = respostaVolumes.data || [];
@@ -386,7 +386,7 @@ if (!pedido.fotos_conferencia_base64 || pedido.fotos_conferencia_base64.length =
 return res.status(400).json({ erro: 'Tire a foto dos produtos antes de liberar o embarque' });
 }
 
-const respostaVolumes = await zenErpGet('/material/volume', {
+const respostaVolumes = await erp.romaneio.volumes({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 });
 const volumesReais = respostaVolumes.data || [];
@@ -425,7 +425,7 @@ try {
 // O envio fica na NOTA FISCAL DE SAIDA do romaneio, nao no
 // pickingOrder (confirmado 07/10/2026 olhando o Zen - antes essa
 // consulta olhava o pickingOrder e nunca achava envio nenhum).
-const respostaNota = await zenErpGet('/fiscal/outgoingInvoice', {
+const respostaNota = await erp.notasSaida.listar({
 q: `outgoingList.id==${pedido.outgoing_list_id}`,
 max: 5,
 });
