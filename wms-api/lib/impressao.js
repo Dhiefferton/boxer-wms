@@ -42,15 +42,12 @@
 // ============================================================
 
 const axios = require('axios');
-const { zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP (impressão)
 
 async function gerarLinkImpressaoOrdemSeparacao(numerosErpPickingOrder) {
 const ids = (Array.isArray(numerosErpPickingOrder) ? numerosErpPickingOrder : [numerosErpPickingOrder]).map(String);
 
-const resposta = await zenErpPost('/system/report/reportOpPrint', {
-code: '/material/report/pickingOrderForm',
-parameters: { ids },
-});
+const resposta = await erp.impressao.ordemSeparacao(ids);
 
 const uri = resposta.data?.uri;
 if (!uri) {

@@ -4,7 +4,7 @@
 // Mesmas chamadas de antes (mesmo cliente, mesmos parâmetros, mesma resposta do axios),
 // só agrupadas por assunto. Mudar aqui é mudar a produção.
 // ============================================================
-const { zenErpGet } = require('../poller');
+const { zenErpGet, zenErpPost } = require('../poller');
 
 // Notas fiscais de entrada (NF de importação, devolução, Frotas/Cubagem, planilhas)
 const notasEntrada = {
@@ -26,4 +26,19 @@ const cadastros = {
     pessoa: (id) => zenErpGet(`/catalog/person/person/${id}`),
 };
 
-module.exports = { notasEntrada, cadastros };
+// Impressão: relatórios prontos do ERP
+const impressao = {
+    /** Formulário da ordem de separação (devolve { uri } com o link assinado do HTML). */
+    ordemSeparacao: (ids) => zenErpPost('/system/report/reportOpPrint', {
+        code: '/material/report/pickingOrderForm',
+        parameters: { ids },
+    }),
+    /** Etiqueta de estoque em PDF (devolve { content (base64), contentType }). */
+    etiquetaEstoque: (stockIds) => zenErpPost('/system/report/reportOpPrint', {
+        code: '/material/report/stockLabel',
+        format: 'PDF',
+        parameters: { stockIds },
+    }),
+};
+
+module.exports = { notasEntrada, cadastros, impressao };

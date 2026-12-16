@@ -678,12 +678,7 @@ router.post('/zenerp/etiqueta', async (req, res) => {
     }
 
     try {
-        const { zenErpPost } = require('../poller');
-        const resposta = await zenErpPost('/system/report/reportOpPrint', {
-            code: '/material/report/stockLabel',
-            format: 'PDF',
-            parameters: { stockIds },
-        });
+        const resposta = await require('../erp').impressao.etiquetaEstoque(stockIds);
 
         if (!resposta.data?.content) {
             return res.status(502).json({ erro: 'ZenERP não devolveu o conteúdo da etiqueta' });
