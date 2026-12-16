@@ -31,6 +31,7 @@
 // ============================================================
 const pool = require('../db');
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { flagAtiva } = require('./feature-flags');
 
 let _tabelaOk = false;
@@ -77,14 +78,14 @@ const _cacheEndereco = new Map(); // código -> id
 async function enderecoId(codigo) {
     const c = String(codigo || '').trim();
     if (_cacheEndereco.has(c)) return _cacheEndereco.get(c);
-    const exatos = lista(await zenErpGet('/material/address', { q: `code=='${c}'`, max: 20 })).filter((e) => e?.code === c && e?.id != null);
+    const exatos = lista(await erp.estoque.enderecos({ q: `code=='${c}'`, max: 20 })).filter((e) => e?.code === c && e?.id != null);
     if (exatos.length !== 1) throw new Error(exatos.length ? `achei ${exatos.length} endereços "${c}" no Zen` : `endereço "${c}" não existe no Zen`);
     _cacheEndereco.set(c, exatos[0].id);
     return exatos[0].id;
 }
 
 async function linhasRecebimento(sku, origem = 'RECEBIMENTO') {
-    const r = await zenErpGet('/material/stock', {
+    const r = await erp.estoque.linhas({
         q: `address.code=='${origem}';type==REGULAR;reservation.id==0;productPacking.product.code=='${sku}'`,
         max: 200,
     });

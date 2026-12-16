@@ -34,6 +34,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { exigirCargo } = require('../auth');
 const { registrarMovimento } = require('../ledger');
 const { moverEReverterLinha, avisoDoZen } = require('../lib/zen-endereco');
@@ -234,7 +235,7 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
         // serial que geramos aqui não existe no Zen, então não faz
         // sentido procurar por ele lá; pega qualquer linha livre da
         // área de origem (ORIGEM_ZEN_CODIGO) pra esse produto).
-        const respostaEstoque = await zenErpGet('/material/stock', {
+        const respostaEstoque = await erp.estoque.linhas({
             q: `reservation.id==0;address.code=='${ORIGEM_ZEN_CODIGO}';type==REGULAR;productPacking.product.code=='${unidade.sku}'`,
             max: 1,
         });
@@ -249,7 +250,7 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
                 `/material/reservationOpAllocateStock/${RESERVATION_ID_DEVOLUCAO}?stockId=${linhaDisponivel.id}&quantity=1`,
                 {}
             ),
-            () => zenErpGet('/material/stock', { q: `id==${linhaDisponivel.id}`, max: 1 })
+            () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 })
                 .then((r) => r.data?.[0]?.reservation?.id ?? null),
             RESERVATION_ID_DEVOLUCAO
         );
@@ -553,7 +554,7 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         const origem = await origemDoSaldo(pool, unidade.id, req);
         if (origem.bloqueio) return res.status(409).json({ erro: origem.bloqueio });
 
-        const respostaEstoque = await zenErpGet('/material/stock', {
+        const respostaEstoque = await erp.estoque.linhas({
             q: `reservation.id==0;${origem.filtro};type==REGULAR;productPacking.product.code=='${unidade.sku}'`,
             max: 1,
         });
@@ -568,7 +569,7 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         // aloca na reserva de passagem (mesma verificação do resto do arquivo)
         await chamarComVerificacao(
             () => zenErpPost(`/material/reservationOpAllocateStock/${RESERVATION_ID_DEVOLUCAO}?stockId=${linhaDisponivel.id}&quantity=1`, {}),
-            () => zenErpGet('/material/stock', { q: `id==${linhaDisponivel.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
+            () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
             RESERVATION_ID_DEVOLUCAO
         );
 

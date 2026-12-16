@@ -41,4 +41,16 @@ const impressao = {
     }),
 };
 
-module.exports = { notasEntrada, cadastros, impressao };
+// Estoque: linhas de estoque, endereços e cadastro do produto (só leitura nesta parte)
+const estoque = {
+    /** Linhas de estoque (filtro RSQL em params.q: reserva, endereço, serial, id, SKU...). */
+    linhas: (params) => zenErpGet('/material/stock', params),
+    /** Endereços de estoque (ex.: { q: "code=='MAQ'" }). */
+    enderecos: (params) => zenErpGet('/material/address', params),
+    /** Cadastro do produto (dimensões, embalagem...). */
+    produtos: (params) => zenErpGet('/material/product', params),
+    /** Embalagens do produto (productPacking). */
+    embalagens: (params) => zenErpGet('/material/productPacking', params),
+};
+
+module.exports = { notasEntrada, cadastros, impressao, estoque };

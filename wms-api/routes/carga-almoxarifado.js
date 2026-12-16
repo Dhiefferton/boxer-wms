@@ -23,6 +23,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { garantirEtiquetaMestre, etiquetaDoProduto, movimentarEtiquetaMestre } = require('../lib/etiqueta-mestre');
 
 const router = express.Router();
@@ -124,7 +125,7 @@ router.post('/ler', async (req, res) => {
         if (offset === 0) await pool.query(`TRUNCATE carga_almox_linhas`);
         // Paginação do Zen é "first" (não "offset"): com "offset" o Zen devolvia sempre a 1ª página
         // e a leitura não terminava nunca (27/11/2026, carga ao vivo).
-        const resposta = await zenErpGet('/material/stock', { q: FILTRO_ZEN(), max: TAMANHO_PAGINA, first: offset });
+        const resposta = await erp.estoque.linhas({ q: FILTRO_ZEN(), max: TAMANHO_PAGINA, first: offset });
         const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
         const validas = lista.filter((l) => l.id && l.productPacking?.product?.code && (Number(l.quantity) || 0) > 0);
         // Página que só repete linhas já lidas = paginação parou de andar: encerra em vez de girar em falso

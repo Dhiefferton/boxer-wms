@@ -31,6 +31,7 @@
 // ============================================================
 const pool = require('../db');
 const { zenErpGet, zenErpPost } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const configuracoes = require('./configuracoes');
 const { flagAtiva } = require('./feature-flags');
 
@@ -39,7 +40,7 @@ function aguardar(ms) {
 }
 
 async function consultar(q, max = 1) {
-    const r = await zenErpGet('/material/stock', { q, max });
+    const r = await erp.estoque.linhas({ q, max });
     return Array.isArray(r.data) ? r.data : r.data?.data || [];
 }
 

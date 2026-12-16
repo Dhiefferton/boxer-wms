@@ -41,6 +41,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet, zenErpPost, executarCiclo, sincronizarAlocacaoJaFeita, buscarItensDoPedido, consultarPickingOrderNoZen, ETAPAS_RESTAURAVEIS, importarOrdemPorNumero } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { garantirEtiquetaMestre, etiquetaDoProduto, movimentarEtiquetaMestre, usaEtiquetaMestre } = require('../lib/etiqueta-mestre');
 const { exigirCargo } = require('../auth');
 const { prepararTransportadora } = require('../lib/transportadora');
@@ -171,7 +172,7 @@ async function origemAlmoxarifado(produtoId) {
 }
 
 async function reservadoNoZen(reservationId, sku) {
-    const linhas = (await zenErpGet('/material/stock', { q: `reservation.id==${reservationId};productPacking.product.code=='${sku}'`, max: 200 })).data || [];
+    const linhas = (await erp.estoque.linhas({ q: `reservation.id==${reservationId};productPacking.product.code=='${sku}'`, max: 200 })).data || [];
     return linhas.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
 }
 
@@ -181,7 +182,7 @@ async function alocarPorQuantidade(pedido, r) {
     const alvo = Number(it?.quantidade_separada || 0);
     let jaTem = await reservadoNoZen(reservaId, r.sku);
     if (jaTem < alvo) {
-        const linhas = (await zenErpGet('/material/stock', {
+        const linhas = (await erp.estoque.linhas({
             q: `reservation.id==0;${r.filtro};type==REGULAR;productPacking.product.code=='${r.sku}'`, max: 50,
         })).data || [];
         for (const linha of linhas) {
@@ -247,7 +248,7 @@ async function conferirReservaNoZen(pedido) {
         const lote = conferir.slice(i, i + 25);
         const ou = lote.map((e) => `productPacking.product.code=='${e.sku}'`).join(',');
         for (let first = 0; first < 5000; first += 500) {
-            const lista = (await zenErpGet('/material/stock', { q: `reservation.id==${pedido.reservation_id};(${ou})`, first, max: 500 })).data || [];
+            const lista = (await erp.estoque.linhas({ q: `reservation.id==${pedido.reservation_id};(${ou})`, first, max: 500 })).data || [];
             reservadas.push(...lista);
             if (lista.length < 500) break;
         }
@@ -404,12 +405,12 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
     for (const r of validos.filter((x) => !x.por_quantidade)) {
         if (r.stock_id) {
             try {
-                let linha = (await zenErpGet('/material/stock', { q: `id==${r.stock_id}`, max: 1 })).data?.[0];
+                let linha = (await erp.estoque.linhas({ q: `id==${r.stock_id}`, max: 1 })).data?.[0];
                 // 16/12/2026: ao reservar (no Zen ou por fora) o Zen pode trocar o id da linha do serial.
                 // Sem a linha antiga, procura o mesmo serial do SKU e segue com a linha nova.
                 const serialZen = String(r.numero_serie || '').replace(/^#/, '').trim();
                 if (!linha && serialZen) {
-                    linha = (await zenErpGet('/material/stock', {
+                    linha = (await erp.estoque.linhas({
                         q: `serial.code=='${serialZen.replace(/'/g, '')}';productPacking.product.code=='${r.sku}'`, max: 5,
                     })).data?.find((l) => String(l.serial?.code || '').trim() === serialZen) || null;
                     if (linha) await pool.query(`UPDATE alocacoes_zen_pendentes SET stock_id = $2 WHERE id = $1`, [r.id, linha.id]);
@@ -417,7 +418,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
                 // Nem pelo serial: se a reserva do pedido no Zen já tem o SKU na quantidade que o WMS separou
                 // (alocado por fora, direto no Zen), conta como alocado em vez de travar para sempre.
                 if (!linha && pedido.reservation_id) {
-                    const naReserva = (await zenErpGet('/material/stock', {
+                    const naReserva = (await erp.estoque.linhas({
                         q: `reservation.id==${pedido.reservation_id};productPacking.product.code=='${r.sku}'`, max: 200,
                     })).data || [];
                     const reservado = naReserva.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
@@ -454,7 +455,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
         const { sku, filtro, rotulo } = lista[0];
         let linhas = [];
         try {
-            linhas = (await zenErpGet('/material/stock', {
+            linhas = (await erp.estoque.linhas({
                 q: `reservation.id==0;${filtro};type==REGULAR;productPacking.product.code=='${sku}'`, max: Math.min(200, Math.max(lista.length, 50)),
             })).data || [];
         } catch (e) {
@@ -477,7 +478,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
             // a causa na hora - ex.: unidades ainda no RECEBIMENTO, em AVA/VER, ou em outro endereço.
             let ondeEsta = '';
             try {
-                const outras = (await zenErpGet('/material/stock', {
+                const outras = (await erp.estoque.linhas({
                     q: `reservation.id==0;type==REGULAR;productPacking.product.code=='${sku}'`, max: 500,
                 })).data || [];
                 const porEndereco = new Map();
@@ -502,7 +503,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
             await chamarComVerificacao(
                 () => zenErpPost(`/material/reservationOpAllocateStock/${pedido.reservation_id}?stockId=${linha.id}&quantity=${qtd}`, {}),
                 // Conferência depois de erro/timeout: a linha inteira foi pra reserva, ou ficou com a quantidade reduzida
-                () => zenErpGet('/material/stock', { q: `id==${linha.id}`, max: 1 }).then((x) => {
+                () => erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }).then((x) => {
                     const l = x.data?.[0];
                     if (!l) return qtd >= qtdLinha ? 'ok' : null;
                     if (Number(l.reservation?.id) === Number(pedido.reservation_id)) return 'ok';
@@ -1580,7 +1581,7 @@ skuProduto = unidadeLocal[0].produto_sku;
 serialCode = unidadeLocal[0].numero_serie;
 } else {
 for (const tentativa of tentativasDeSerial) {
-const respostaSerial = await zenErpGet('/material/stock', {
+const respostaSerial = await erp.estoque.linhas({
 q: `serial.code=='${tentativa}'`,
 max: 1,
 });
@@ -1797,7 +1798,7 @@ const origemSaldo = (await origemAlmoxarifado(unidadeLocal[0].produto_id)) || aw
 if (origemSaldo.bloqueio) {
 throw Object.assign(new Error(origemSaldo.bloqueio), { status: 409 });
 }
-const respostaEstoque = await zenErpGet('/material/stock', {
+const respostaEstoque = await erp.estoque.linhas({
 q: `reservation.id==0;${origemSaldo.filtro};type==REGULAR;productPacking.product.code=='${skuProduto}'`,
 max: 1,
 });
@@ -1828,7 +1829,7 @@ await chamarComVerificacao(
 `/material/reservationOpAllocateStock/${pedido.reservation_id}?stockId=${linhaDisponivel.id}&quantity=1`,
 {}
 ),
-() => zenErpGet('/material/stock', { q: `id==${linhaDisponivel.id}`, max: 1 })
+() => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 })
 .then((r) => r.data?.[0]?.reservation?.id ?? null),
 pedido.reservation_id
 );
@@ -2877,7 +2878,7 @@ router.post('/:pedidoId/itens/:itemId/marcar-almoxarifado', exigirCargo('admin')
         // Confere no Zen: quanto desse SKU já está alocado na reserva do pedido.
         let alocado = 0;
         try {
-            const resposta = await zenErpGet('/material/stock', {
+            const resposta = await erp.estoque.linhas({
                 q: `reservation.id==${item.reservation_id};productPacking.product.code=='${item.sku}'`,
             });
             const linhas = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];

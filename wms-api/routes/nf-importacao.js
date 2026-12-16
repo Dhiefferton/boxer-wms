@@ -1235,7 +1235,7 @@ let _cacheEnderecoMaqId = null;
 
 async function obterEnderecoMaqId() {
     if (_cacheEnderecoMaqId) return _cacheEnderecoMaqId;
-    const resposta = await zenErpGet('/material/address', { q: `code=='MAQ'`, max: 20 });
+    const resposta = await erp.estoque.enderecos({ q: `code=='MAQ'`, max: 20 });
     const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
     const exatos = lista.filter((e) => e?.code === 'MAQ' && e?.id != null);
     if (exatos.length !== 1) {
@@ -1249,7 +1249,7 @@ async function obterEnderecoMaqId() {
 // { ok:false, status, erro } quando não deu - NUNCA lança.
 async function moverRecebimentoParaMaq({ sku, quantidade }) {
     try {
-        const respostaEstoque = await zenErpGet('/material/stock', {
+        const respostaEstoque = await erp.estoque.linhas({
             q: `address.code=='RECEBIMENTO';type==REGULAR;reservation.id==0;productPacking.product.code=='${sku}'`,
             max: 200,
         });
@@ -1288,7 +1288,7 @@ async function moverRecebimentoParaMaq({ sku, quantidade }) {
         }
 
         // Nunca confia só no HTTP 200: reconsulta a linha.
-        const confirmacao = await zenErpGet('/material/stock', { q: `id==${linha.id}`, max: 1 });
+        const confirmacao = await erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 });
         const linhasConfirmacao = Array.isArray(confirmacao.data) ? confirmacao.data : confirmacao.data?.data || [];
         const enderecoFinal = linhasConfirmacao[0]?.address?.code;
 

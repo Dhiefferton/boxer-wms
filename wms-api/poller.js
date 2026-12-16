@@ -380,7 +380,7 @@ async function gravarPedido(pedido) {
 async function sincronizarAlocacaoJaFeita(pedidoId, reservationId) {
     if (!reservationId) return { atualizados: 0 };
     try {
-        const resposta = await zenErpGet('/material/stock', { q: `reservation.id==${reservationId}` });
+        const resposta = await require('./erp').estoque.linhas({ q: `reservation.id==${reservationId}` }); // camada única do ERP (require aqui: erp/zen.js importa este arquivo)
         const linhas = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
 
         const quantidadePorSku = new Map();

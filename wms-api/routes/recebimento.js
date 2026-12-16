@@ -5,6 +5,7 @@
 // adequada e o operador confirma o put-away bipando o endereco.
 // ============================================================
 const express = require('express');
+const erp = require('../erp'); // camada única do ERP
 const pool = require('../db');
 const { registrarMovimento } = require('../ledger');
 const { garantirEtiquetaMestre, movimentarEtiquetaMestre, usaEtiquetaMestre } = require('../lib/etiqueta-mestre');
@@ -628,7 +629,7 @@ router.get('/zenerp/:codigo', async (req, res) => {
 
     try {
         const { zenErpGet } = require('../poller');
-        const resposta = await zenErpGet('/material/stock', { q: `handlingUnit.code==${req.params.codigo}` });
+        const resposta = await erp.estoque.linhas({ q: `handlingUnit.code==${req.params.codigo}` });
         const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
 
         if (lista.length === 0) {
@@ -678,7 +679,7 @@ router.post('/zenerp/etiqueta', async (req, res) => {
     }
 
     try {
-        const resposta = await require('../erp').impressao.etiquetaEstoque(stockIds);
+        const resposta = await erp.impressao.etiquetaEstoque(stockIds);
 
         if (!resposta.data?.content) {
             return res.status(502).json({ erro: 'ZenERP não devolveu o conteúdo da etiqueta' });

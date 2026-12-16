@@ -2,6 +2,7 @@
 // Rotas de cadastro de produtos (admin)
 // ============================================================
 const express = require('express');
+const erp = require('../erp'); // camada única do ERP
 const pool = require('../db');
 const { PALLET_COMPRIMENTO_CM, PALLET_LARGURA_CM, PALLET_ALTURA_CM, lastroEfetivo, calcularTotalPorPallet } = require('../lib/capacidadePallet');
 
@@ -419,7 +420,7 @@ router.get('/:id/saldo-zenerp', async (req, res) => {
             `(address.code==MAQ,address.code==PEC/S)`,
         ].join(';');
 
-        const resposta = await zenErpGet('/material/stock', { q: filtro });
+        const resposta = await erp.estoque.linhas({ q: filtro });
         const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
         const saldo = lista.reduce((soma, item) => soma + Number(item.quantity || 0), 0);
 
@@ -464,7 +465,7 @@ async function buscarDimensoesZen(zenErpGet, sku) {
             `productPacking.product.code==${sku}`,
             `(productPacking.product.productProfile.code==MAQ,productPacking.product.productProfile.code==PEC/S)`,
         ].join(';');
-        const lista = lerLista(await zenErpGet('/material/stock', { q: filtro }));
+        const lista = lerLista(await erp.estoque.linhas({ q: filtro }));
         if (lista.length === 0) {
             tentativas.push('estoque MAQ/PEC/S: sem registro');
         } else {
@@ -483,12 +484,12 @@ async function buscarDimensoesZen(zenErpGet, sku) {
 
     // 2) Fallback: cadastro do produto (sem depender de estoque)
     const fontes = [
-        { nome: 'embalagem do produto', caminho: '/material/productPacking', q: `product.code==${sku}`, produto: (item) => item.product },
-        { nome: 'cadastro do produto', caminho: '/material/product', q: `code==${sku}`, produto: (item) => item },
+        { nome: 'embalagem do produto', buscar: (params) => erp.estoque.embalagens(params), q: `product.code==${sku}`, produto: (item) => item.product },
+        { nome: 'cadastro do produto', buscar: (params) => erp.estoque.produtos(params), q: `code==${sku}`, produto: (item) => item },
     ];
     for (const fonte of fontes) {
         try {
-            const lista = lerLista(await zenErpGet(fonte.caminho, { q: fonte.q, max: 5 }));
+            const lista = lerLista(await fonte.buscar({ q: fonte.q, max: 5 }));
             const registro = lista.find((item) => (fonte.produto(item) || {}).code === sku) || null;
             if (!registro) {
                 tentativas.push(`${fonte.nome}: SKU nao encontrado`);
