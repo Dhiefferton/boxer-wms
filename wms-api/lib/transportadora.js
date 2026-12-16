@@ -196,7 +196,7 @@ return encontrada;
 // ZenERP - o mesmo padrao aparece em varios lugares do pedido de
 // venda, ex.: pickingOrder.source, workpiece.source).
 async function buscarIdVendaVinculada(numeroErpPickingOrder) {
-const resposta = await zenErpGet('/material/pickingOrder', { q: `id==${numeroErpPickingOrder}` });
+const resposta = await erp.ordensSeparacao.listar({ q: `id==${numeroErpPickingOrder}` });
 const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
 const pickingOrder = lista[0];
 if (!pickingOrder) {
@@ -217,7 +217,7 @@ return Number(casamento[1]);
 // observacao em properties.comments, e o endereco do cliente em
 // person.city.state.code).
 async function buscarVenda(idVenda) {
-const resposta = await zenErpGet(`/sale/sale/${idVenda}`);
+const resposta = await erp.pedidosVenda.porId(idVenda);
 return resposta.data;
 }
 
@@ -353,7 +353,7 @@ clienteNome,
 // pro pedido inteiro (ja temos ele em `venda`, buscado acima pra
 // decidir a regra), so trocando personShipping pelo objeto
 // completo da transportadora nova - nunca so um {id}.
-await zenErpPost('/sale/saleOpUpdateDmz', { ...venda, personShipping: transportadora });
+await erp.pedidosVenda.salvarExpedicao({ ...venda, personShipping: transportadora });
 
 console.log(
 `[transportadora] Pedido de venda ${idVenda} (ordem ${numeroErpPickingOrder}): transportadora alterada para "${transportadora.fantasyName || transportadora.name}" (regra: ${decisao.origem}).`

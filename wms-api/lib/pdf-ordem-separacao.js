@@ -16,6 +16,7 @@ const PDFDocument = require('pdfkit');
 const QRCode = require('qrcode');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 const { buscarIdVendaVinculada, buscarVenda } = require('./transportadora');
 
 const lista = (resposta) => (Array.isArray(resposta?.data) ? resposta.data : resposta?.data?.data || []);
@@ -48,8 +49,8 @@ function formatarQtd(q) {
 // Junta tudo que a folha precisa de UMA ordem de separação.
 async function montarDadosOrdem(numeroErp) {
     const [respOrdem, respItens] = await Promise.all([
-        zenErpGet('/material/pickingOrder', { q: `id==${numeroErp}` }),
-        zenErpGet('/material/pickingOrderItem', { pickingOrder: numeroErp, q: `pickingOrder.id==${numeroErp}`, max: 500 }),
+        erp.ordensSeparacao.listar({ q: `id==${numeroErp}` }),
+        erp.ordensSeparacao.itens({ pickingOrder: numeroErp, q: `pickingOrder.id==${numeroErp}`, max: 500 }),
     ]);
     const ordem = lista(respOrdem)[0];
     if (!ordem) throw new Error(`Ordem de separação ${numeroErp} não encontrada no ZenERP`);

@@ -136,7 +136,7 @@ async function buscarPickingOrders() {
     const filtroPerfis = await buscarFiltroPickingProfile();
 
     while (true) {
-        const resposta = await zenErpGet('/material/pickingOrder', {
+        const resposta = await require('./erp').ordensSeparacao.listar({
             q: filtroPerfis,
             max: TAMANHO_PAGINA,
             offset,
@@ -154,7 +154,7 @@ async function buscarPickingOrders() {
 }
 
 async function buscarItensDoPedido(pickingOrderId) {
-    const resposta = await zenErpGet('/material/pickingOrderItem', {
+    const resposta = await require('./erp').ordensSeparacao.itens({
         pickingOrder: pickingOrderId,
         q: `pickingOrder.id==${pickingOrderId}`,
     });
@@ -473,7 +473,7 @@ async function sincronizarAlocacaoJaFeita(pedidoId, reservationId) {
 // FINISHED" (concluído por lá) - ver limparPedidosEncerradosNoErp
 // logo abaixo, que agora trata as duas separadamente.
 async function consultarStatusPickingOrderNoZen(numeroErp) {
-    const resposta = await zenErpGet('/material/pickingOrder', { q: `id==${numeroErp}` });
+    const resposta = await require('./erp').ordensSeparacao.listar({ q: `id==${numeroErp}` });
     const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
     return { existe: lista.length > 0, status: lista[0]?.status ?? null };
 }
@@ -937,7 +937,7 @@ async function importarIniciadasNoZen() {
 
         let todos = [];
         for (let pagina = 0; pagina < 5; pagina++) {
-            const resposta = await zenErpGet('/material/pickingOrder', { q: filtro, max: 100, offset: pagina * 100 });
+            const resposta = await require('./erp').ordensSeparacao.listar({ q: filtro, max: 100, offset: pagina * 100 });
             const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
             todos = todos.concat(lista);
             if (lista.length < 100) break;
@@ -974,7 +974,7 @@ async function importarOrdemPorNumero(numeroErp) {
     if (!/^\d{1,10}$/.test(String(numeroErp))) return { status: 'invalido' };
     const { rowCount } = await pool.query(`SELECT 1 FROM pedidos WHERE numero_erp = $1`, [String(numeroErp)]);
     if (rowCount > 0) return { status: 'ja_existia' };
-    const resposta = await zenErpGet('/material/pickingOrder', { q: `id==${numeroErp}` });
+    const resposta = await require('./erp').ordensSeparacao.listar({ q: `id==${numeroErp}` });
     const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
     const po = lista[0];
     if (!po) return { status: 'nao_existe_no_zen' };
@@ -982,7 +982,7 @@ async function importarOrdemPorNumero(numeroErp) {
     if (perfis.length === 0) return { status: 'perfil_nao_cadastrado', perfil: po.pickingProfile?.code ?? null };
     let statusReserva = po.reservation?.status;
     if (!statusReserva && po.reservation?.id) {
-        statusReserva = (await zenErpGet(`/material/reservation/${po.reservation.id}`)).data?.status;
+        statusReserva = (await require('./erp').reservas.porId(po.reservation.id)).data?.status;
     }
     if (po.status === 'FINISHED' || !['APPROVED', 'STARTED'].includes(statusReserva)) return { status: 'nao_aberta', statusReserva: statusReserva ?? null };
     const r = await importarPickingOrderSeNovo(po);

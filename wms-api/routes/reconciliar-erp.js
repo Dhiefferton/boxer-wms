@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 
 const router = express.Router();
 
@@ -26,7 +27,7 @@ router.post('/pendentes', async (req, res) => {
                 const resultados = [];
                 for (const pedido of pedidos) {
                               try {
-                                                const resposta = await zenErpGet(`/material/reservation/${pedido.reservation_id}`);
+                                                const resposta = await erp.reservas.porId(pedido.reservation_id);
                                                 const statusReal = resposta.data?.status;
                                                 if (statusReal === 'FINISHED') {
                                                                       await pool.query(

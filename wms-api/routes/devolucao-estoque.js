@@ -246,8 +246,7 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
 
         // 2. Aloca 1 unidade dessa linha na reserva fixa de devolução.
         await chamarComVerificacao(
-            () => zenErpPost(
-                `/material/reservationOpAllocateStock/${RESERVATION_ID_DEVOLUCAO}?stockId=${linhaDisponivel.id}&quantity=1`,
+            () => erp.reservas.alocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1,
                 {}
             ),
             () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 })
@@ -568,7 +567,7 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
 
         // aloca na reserva de passagem (mesma verificação do resto do arquivo)
         await chamarComVerificacao(
-            () => zenErpPost(`/material/reservationOpAllocateStock/${RESERVATION_ID_DEVOLUCAO}?stockId=${linhaDisponivel.id}&quantity=1`, {}),
+            () => erp.reservas.alocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1, {}),
             () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
             RESERVATION_ID_DEVOLUCAO
         );
@@ -597,7 +596,7 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         } catch (erroWms) {
             await client.query('ROLLBACK').catch(() => {});
             // já alocou no Zen mas o WMS não gravou: solta a alocação (melhor esforço), pra não ficar linha presa
-            await zenErpPost(`/material/reservationOpAllocateStockRevert/${RESERVATION_ID_DEVOLUCAO}?stockId=${linhaDisponivel.id}&quantity=1`, {}).catch(() => {});
+            await erp.reservas.desalocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1, {}).catch(() => {});
             throw erroWms;
         } finally {
             client.release();

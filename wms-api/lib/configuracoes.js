@@ -339,7 +339,7 @@ async function catalogoParaPainel(pool) {
 // responder estranho, deixa salvar mas avisa (devolve aviso).
 async function verificarReservaNoZen(zenErpGet, numero) {
     try {
-        const r = await zenErpGet('/material/reservation', { q: `id==${numero}`, max: 1 });
+        const r = await require('../erp').reservas.listar({ q: `id==${numero}`, max: 1 });
         const lista = Array.isArray(r.data) ? r.data : r.data?.data || [];
         if (lista.length === 0) return { existe: false };
         return { existe: true, status: lista[0]?.status ?? null };

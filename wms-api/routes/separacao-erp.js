@@ -191,7 +191,7 @@ async function alocarPorQuantidade(pedido, r) {
             const n = Math.min(falta, Number(linha.quantity) || 0);
             if (n <= 0) continue;
             try {
-                await zenErpPost(`/material/reservationOpAllocateStock/${reservaId}?stockId=${linha.id}&quantity=${n}`, {});
+                await erp.reservas.alocar(reservaId, linha.id, n, {});
             } catch (e) {
                 // pode ter alocado mesmo com erro/timeout: confere abaixo
                 console.warn(`[almox-zen] pedido ${pedido.numero_erp} ${r.sku}: erro ao alocar ${n} da linha ${linha.id}, conferindo`, e?.response?.data || e.message);
@@ -283,7 +283,7 @@ async function conferirReservaNoZen(pedido) {
                 const q = Math.min(falta, Math.floor(Number(l.quantity) || 0));
                 if (q <= 0) continue;
                 try {
-                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${pedido.reservation_id}?stockId=${l.id}&quantity=${q}`, {});
+                    await erp.reservas.desalocar(pedido.reservation_id, l.id, q, {});
                     falta -= q; devolvido += q;
                 } catch (err) {
                     erros.push(err?.response?.data?.message || err.message);
@@ -501,7 +501,7 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
         const qtdLinha = Number(linha.quantity) || 0;
         try {
             await chamarComVerificacao(
-                () => zenErpPost(`/material/reservationOpAllocateStock/${pedido.reservation_id}?stockId=${linha.id}&quantity=${qtd}`, {}),
+                () => erp.reservas.alocar(pedido.reservation_id, linha.id, qtd, {}),
                 // Conferência depois de erro/timeout: a linha inteira foi pra reserva, ou ficou com a quantidade reduzida
                 () => erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }).then((x) => {
                     const l = x.data?.[0];
@@ -1275,8 +1275,8 @@ return res.status(400).json({ erro: 'Essa ordem de separação nao tem reservati
 }
 
 await chamarComVerificacao(
-() => zenErpPost(`/material/reservationOpStart/${pedido.reservation_id}`, {}),
-() => zenErpGet(`/material/reservation/${pedido.reservation_id}`).then((r) => r.data?.status),
+() => erp.reservas.iniciar(pedido.reservation_id, {}),
+() => erp.reservas.porId(pedido.reservation_id).then((r) => r.data?.status),
 'STARTED'
 );
 
@@ -1825,8 +1825,7 @@ linhaDisponivel = linhaSerial;
 // valor real (ex: 1/2 quando as duas unidades ja tinham sido
 // alocadas de verdade).
 await chamarComVerificacao(
-() => zenErpPost(
-`/material/reservationOpAllocateStock/${pedido.reservation_id}?stockId=${linhaDisponivel.id}&quantity=1`,
+() => erp.reservas.alocar(pedido.reservation_id, linhaDisponivel.id, 1,
 {}
 ),
 () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 })
@@ -2076,8 +2075,8 @@ erro: `Ainda falta alocar item(ns) na reserva antes de finalizar: ${lista}. A or
 }
 
 await chamarComVerificacao(
-() => zenErpPost(`/material/reservationOpFinish/${pedido.reservation_id}`, {}),
-() => zenErpGet(`/material/reservation/${pedido.reservation_id}`).then((r) => r.data?.status),
+() => erp.reservas.finalizar(pedido.reservation_id, {}),
+() => erp.reservas.porId(pedido.reservation_id).then((r) => r.data?.status),
 'FINISHED'
 );
 
@@ -2319,7 +2318,7 @@ ORDER BY criado_em ASC LIMIT $1`,
 const resultados = [];
 for (const pedido of pendentes) {
 try {
-const resposta = await zenErpGet(`/material/reservation/${pedido.reservation_id}`);
+const resposta = await erp.reservas.porId(pedido.reservation_id);
 const statusReal = resposta.data?.status;
 if (statusReal !== 'APPROVED') {
 await pool.query(
@@ -2490,7 +2489,7 @@ const mantidos = [];
 for (const pedido of pedidos) {
 let status = null;
 try {
-const resposta = await zenErpGet('/material/pickingOrder', { q: `id==${pedido.numero_erp}` });
+const resposta = await erp.ordensSeparacao.listar({ q: `id==${pedido.numero_erp}` });
 const lista = Array.isArray(resposta.data) ? resposta.data : resposta.data?.data || [];
 status = lista[0]?.status ?? null;
 } catch (erro) {

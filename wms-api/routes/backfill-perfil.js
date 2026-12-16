@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('../db');
 const { zenErpGet, buscarItensDoPedido } = require('../poller');
+const erp = require('../erp'); // camada única do ERP
 
 const router = express.Router();
 
@@ -20,7 +21,7 @@ router.post('/perfil-separacao', async (req, res) => {
                                                         const resultados = [];
                                                                 for (const pedido of pedidos) {
                                                                             try {
-                                                                                            const resposta = await zenErpGet(`/material/pickingOrder/${pedido.numero_erp}`);
+                                                                                            const resposta = await erp.ordensSeparacao.porId(pedido.numero_erp);
                                                                                                             const codigo = resposta.data?.pickingProfile?.code ?? 'DESCONHECIDO';
                                                                                                                             await pool.query(
                                                                                                                                                 `UPDATE pedidos SET perfil_separacao_codigo = $2 WHERE id = $1`,

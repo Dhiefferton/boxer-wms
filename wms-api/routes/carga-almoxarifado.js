@@ -303,17 +303,17 @@ router.post('/codigos-barras', async (req, res) => {
         const resultado = [];
         for (const sp of lote) {
             try {
-                const lista = (await zenErpGet('/catalog/product/productPacking', { q: `code=="${sp.sku}"`, max: 2 })).data;
+                const lista = (await erp.cadastros.produtos({ q: `code=="${sp.sku}"`, max: 2 })).data;
                 const emb = (Array.isArray(lista) ? lista : lista?.data || [])[0];
                 if (!emb) { resultado.push({ sku: sp.sku, erro: 'não encontrado no Zen' }); continue; }
-                const det = (await zenErpGet(`/catalog/product/productPacking/${emb.id}`)).data || emb;
+                const det = (await erp.cadastros.produto(emb.id)).data || emb;
                 let achados = acharCodigoBarras(det);
                 // produto mestre: se o detalhe só traz o id, busca o cadastro dele
                 const mestre = det.product?.productMaster || det.product?.masterProduct || det.product?.master || det.productMaster || null;
                 if (mestre?.id && !achados.some((a) => /master|mestre/i.test(a.caminho))) {
                     for (const rota of ['/catalog/product/productMaster', '/catalog/product/masterProduct', '/catalog/product/product']) {
                         try {
-                            const m = (await zenErpGet(`${rota}/${mestre.id}`)).data;
+                            const m = (await erp.cadastros.produtoMestre(rota, mestre.id)).data;
                             const a = acharCodigoBarras(m).map((x) => ({ ...x, caminho: `mestre(${rota})${x.caminho}` }));
                             if (a.length) { achados = [...a, ...achados]; break; }
                         } catch { /* tenta a próxima rota */ }

@@ -279,7 +279,7 @@ async function trocarDepositoNoZen({ sku, origem, destinoChave, reservaNova }) {
         ? Number(await configuracoes.valor(pool, `endereco_zen_${origemChave}`).catch(() => 0)) || 0
         : 0;
     const alocarEm = (reserva, stockId) => chamarComVerificacao(
-        () => zenErpPost(`/material/reservationOpAllocateStock/${reserva}?stockId=${stockId}&quantity=1`, {}),
+        () => erp.reservas.alocar(reserva, stockId, 1, {}),
         () => erp.estoque.linhas({ q: `id==${stockId}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
         Number(reserva)
     );
@@ -321,7 +321,7 @@ async function trocarDepositoNoZen({ sku, origem, destinoChave, reservaNova }) {
     const enderecoLinha = Number(linha.address?.id) || 0;
     try {
         await chamarComVerificacao(
-            () => zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaAntiga}?stockId=${linha.id}&quantity=1`, {}),
+            () => erp.reservas.desalocar(reservaAntiga, linha.id, 1, {}),
             () => erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }).then((r) => (r.data?.[0]?.reservation?.id ?? 0)),
             0
         );
@@ -399,7 +399,7 @@ async function reverterAlocacaoNoZen({ reservaId, enderecoId, stockId, sku, req 
         let erroChamada = null;
         if (revertTotal) {
             try {
-                await zenErpPost(`/material/reservationOpAllocateAutoRevert/${reservaId}`, {});
+                await erp.reservas.desfazerAlocacaoAuto(reservaId, {});
             } catch (erro) {
                 erroChamada = erro;
             }
@@ -408,7 +408,7 @@ async function reverterAlocacaoNoZen({ reservaId, enderecoId, stockId, sku, req 
             const lista = modo === 2 ? jaMovidas : alvo;
             for (const l of lista) {
                 try {
-                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${Number(l.quantity ?? 1) || 1}`, {});
+                    await erp.reservas.desalocar(reservaId, l.id, Number(l.quantity ?? 1) || 1, {});
                 } catch (erro) {
                     erroChamada = erroChamada || erro;
                 }
@@ -779,7 +779,7 @@ async function transferirParaDepositoProprio(req, res, destinoChave) {
         if (precisaAlocar) {
             try {
                 await chamarComVerificacao(
-                    () => zenErpPost(`/material/reservationOpAllocateStock/${reservaDaLinha}?stockId=${linha.id}&quantity=1`, {}),
+                    () => erp.reservas.alocar(reservaDaLinha, linha.id, 1, {}),
                     () => erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
                     reservaDaLinha
                 );
@@ -846,7 +846,7 @@ async function transferirParaDepositoProprio(req, res, destinoChave) {
             // Se já alocou na reserva de passagem e o WMS não gravou, solta de volta (melhor esforço)
             if (precisaAlocar) {
                 try {
-                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaDaLinha}?stockId=${linha.id}&quantity=1`, {});
+                    await erp.reservas.desalocar(reservaDaLinha, linha.id, 1, {});
                 } catch (_) {
                     console.error(`[transferencia-deposito] ATENÇÃO: linha ${linha.id} ficou alocada na reserva ${reservaDaLinha} e o WMS não gravou - reverter no Zen`);
                 }
@@ -1083,8 +1083,7 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
         // 2. Aloca 1 unidade dessa linha na reserva fixa de transferência
         // (uma por depósito, ver mapa DESTINOS acima).
         await chamarComVerificacao(
-            () => zenErpPost(
-                `/material/reservationOpAllocateStock/${reservationId}?stockId=${linhaDisponivel.id}&quantity=1`,
+            () => erp.reservas.alocar(reservationId, linhaDisponivel.id, 1,
                 {}
             ),
             () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 })
@@ -1378,7 +1377,7 @@ router.post('/pallet/transferir', exigirCargo('recebimento_reposicao'), async (r
     const desfazerAlocacoes = async () => {
         for (const l of alocadas) {
             try {
-                await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${l.quantity}`, {});
+                await erp.reservas.desalocar(reservaId, l.id, l.quantity, {});
             } catch (erro) {
                 console.error(`[transferencia-deposito] lote: falha ao desfazer a alocação da linha ${l.id}:`, erro?.response?.data || erro.message);
             }
@@ -1440,7 +1439,7 @@ router.post('/pallet/transferir', exigirCargo('recebimento_reposicao'), async (r
                 const take = Math.min(falta, quantidadeDe(linha));
                 let erroAloca = null;
                 try {
-                    await zenErpPost(`/material/reservationOpAllocateStock/${reservaId}?stockId=${linha.id}&quantity=${take}`, {});
+                    await erp.reservas.alocar(reservaId, linha.id, take, {});
                 } catch (erro) {
                     erroAloca = erro;
                     await aguardar(1500);
@@ -1772,7 +1771,7 @@ async function ajustarZenNoRetorno({ unidade, ultimaMov, req }) {
         if (precisaAlocar) {
             try {
                 await chamarComVerificacao(
-                    () => zenErpPost(`/material/reservationOpAllocateStock/${reservaDaLinha}?stockId=${linha.id}&quantity=1`, {}),
+                    () => erp.reservas.alocar(reservaDaLinha, linha.id, 1, {}),
                     () => erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
                     reservaDaLinha
                 );

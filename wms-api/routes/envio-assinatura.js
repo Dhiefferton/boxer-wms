@@ -314,7 +314,7 @@ async function acharOrdemDoRomaneio(romaneio) {
     const casa = (po) => po?.id && String(po.outgoingList?.id) === alvo;
     const motivos = [];
     try {
-        const r = await zenErpGet('/material/pickingOrder', { q: `outgoingList.id==${alvo}`, max: 5 });
+        const r = await erp.ordensSeparacao.listar({ q: `outgoingList.id==${alvo}`, max: 5 });
         const po = lista(r).find(casa);
         if (po) return { po };
         motivos.push('filtro por romaneio sem resultado');
@@ -333,7 +333,7 @@ async function acharOrdemDoRomaneio(romaneio) {
             const estimado = Number(base.numero_erp) + (Number(alvo) - Number(base.outgoing_list_id));
             const ids = [];
             for (let n = estimado - 15; n <= estimado + 15; n++) ids.push(n);
-            const r = await zenErpGet('/material/pickingOrder', { q: `(${ids.map((n) => `id==${n}`).join(',')})`, max: 50 });
+            const r = await erp.ordensSeparacao.listar({ q: `(${ids.map((n) => `id==${n}`).join(',')})`, max: 50 });
             const po = lista(r).find(casa);
             if (po) return { po };
             motivos.push(`nao achei entre as ordens ${estimado - 15}-${estimado + 15}`);

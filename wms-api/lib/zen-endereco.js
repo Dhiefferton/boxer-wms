@@ -76,7 +76,7 @@ async function reverterLinha({ stockId, serialDoZen, reservaId, enderecoId, sku,
         const antes = await contar().catch(() => null);
         let erroChamada = null;
         try {
-            await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${stockId}&quantity=1`, {});
+            await erp.reservas.desalocar(reservaId, stockId, 1, {});
         } catch (erro) {
             erroChamada = erro;
         }

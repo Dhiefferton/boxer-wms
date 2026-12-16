@@ -68,7 +68,7 @@ const lista = (r) => (Array.isArray(r?.data) ? r.data : r?.data?.data || []);
 async function lerReserva(numero) {
     const id = Number(String(numero || '').replace(/\D/g, ''));
     if (!id) return { erro: 'Digite o número da reserva' };
-    const r = lista(await zenErpGet('/material/reservation', { q: `id==${id}`, max: 1 }))[0];
+    const r = lista(await erp.reservas.listar({ q: `id==${id}`, max: 1 }))[0];
     if (!r) return { erro: `Reserva ${id} não encontrada no Zen` };
     if (/FINISH|CANCEL|CLOS/i.test(String(r.status || ''))) return { erro: `Reserva ${id} está ${r.status} no Zen - use a reserva desta semana` };
     return { id, status: r.status || null, descricao: r.description || r.properties?.description || r.name || null };
@@ -121,7 +121,7 @@ async function alocarQuantidade(reservaId, sku, filtro, qtd) {
         const n = Math.min(qtd - alocado, Number(linha.quantity) || 0);
         if (n <= 0) continue;
         try {
-            await zenErpPost(`/material/reservationOpAllocateStock/${reservaId}?stockId=${linha.id}&quantity=${n}`, {});
+            await erp.reservas.alocar(reservaId, linha.id, n, {});
         } catch (e) {
             console.warn(`[baixa-requisicao] reserva ${reservaId} ${sku}: erro ao alocar ${n} da linha ${linha.id}, conferindo`, e?.response?.data || e.message);
         }
@@ -190,7 +190,7 @@ router.post('/bipar', async (req, res) => {
         if (reserva.erro) return res.status(400).json({ erro: reserva.erro });
         // Reserva ainda não iniciada no Zen: inicia (alocar exige reserva iniciada)
         if (reserva.status && reserva.status !== 'STARTED') {
-            try { await zenErpPost(`/material/reservationOpStart/${reserva.id}`, {}); } catch (e) {
+            try { await erp.reservas.iniciar(reserva.id, {}); } catch (e) {
                 console.warn(`[baixa-requisicao] reservationOpStart ${reserva.id}:`, e?.response?.data || e.message);
             }
         }
@@ -295,7 +295,7 @@ router.post('/bipar', async (req, res) => {
         if (!linha) return res.status(404).json({ erro: `Código ${codigo} não encontrado (serial, caixa bin, SKU ou código de barras)` });
         if (Number(linha.reservation?.id || 0) !== 0) return res.status(409).json({ erro: `Serial ${codigo} já está em outra reserva no Zen (${linha.reservation.id})` });
         const sku = linha.productPacking?.product?.code;
-        await zenErpPost(`/material/reservationOpAllocateStock/${reserva.id}?stockId=${linha.id}&quantity=${Number(linha.quantity) || 1}`, {}).catch((e) => {
+        await erp.reservas.alocar(reserva.id, linha.id, Number(linha.quantity) || 1, {}).catch((e) => {
             console.warn('[baixa-requisicao] alocar serial Zen:', e?.response?.data || e.message);
         });
         const conf = lista(await erp.estoque.linhas({ q: `id==${linha.id}`, max: 1 }))[0];
@@ -336,7 +336,7 @@ router.post('/desfazer/:id', async (req, res) => {
             const l = lista(await erp.estoque.linhas({ q: `id==${b.zen_stock_id}`, max: 1 }))[0];
             if (!l || Number(l.reservation?.id) !== reservaId) throw Object.assign(new Error(`O serial ${b.numero_serie} não está mais na reserva ${reservaId} no Zen`), { status: 409 });
             try {
-                await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${Number(l.quantity) || 1}`, {});
+                await erp.reservas.desalocar(reservaId, l.id, Number(l.quantity) || 1, {});
             } catch (e) {
                 console.warn(`[baixa-requisicao] desfazer ${b.id}: erro no revert do serial, conferindo`, e?.response?.data || e.message);
             }
@@ -352,7 +352,7 @@ router.post('/desfazer/:id', async (req, res) => {
                 const n = Math.min(qtd - feito, Number(l.quantity) || 0);
                 if (n <= 0) continue;
                 try {
-                    await zenErpPost(`/material/reservationOpAllocateStockRevert/${reservaId}?stockId=${l.id}&quantity=${n}`, {});
+                    await erp.reservas.desalocar(reservaId, l.id, n, {});
                 } catch (e) {
                     console.warn(`[baixa-requisicao] desfazer ${b.id}: erro no revert da linha ${l.id}, conferindo`, e?.response?.data || e.message);
                 }
