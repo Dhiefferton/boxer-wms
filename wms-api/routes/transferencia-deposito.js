@@ -579,7 +579,7 @@ async function moverEnderecoNoZen({ stockId, sku, destinoChave, reservaEsperada,
         let erroChamada = null;
         let respostaMover = null;
         try {
-            respostaMover = await zenErpPost(`/material/stockOpUpdate/${linha.id}`, corpo);
+            respostaMover = await erp.estoque.atualizarLinha(linha.id, corpo);
         } catch (erro) {
             erroChamada = erro;
         }

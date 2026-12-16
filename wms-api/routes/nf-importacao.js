@@ -1275,7 +1275,7 @@ async function moverRecebimentoParaMaq({ sku, quantidade }) {
         const enderecoMaqId = await obterEnderecoMaqId();
 
         try {
-            await zenErpPost(`/material/stockOpUpdate/${linha.id}`, { addressId: enderecoMaqId });
+            await erp.estoque.atualizarLinha(linha.id, { addressId: enderecoMaqId });
         } catch (erroChamada) {
             const detalhe = erroChamada?.response?.data
                 ? JSON.stringify(erroChamada.response.data)

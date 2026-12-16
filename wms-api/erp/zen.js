@@ -51,6 +51,8 @@ const estoque = {
     produtos: (params) => zenErpGet('/material/product', params),
     /** Embalagens do produto (productPacking). */
     embalagens: (params) => zenErpGet('/material/productPacking', params),
+    /** GRAVA: atualiza uma linha de estoque (ex.: { addressId } para mudar de endereço; lote/serial/quantidade). */
+    atualizarLinha: (stockId, dados) => zenErpPost(`/material/stockOpUpdate/${stockId}`, dados),
 };
 
 module.exports = { notasEntrada, cadastros, impressao, estoque };

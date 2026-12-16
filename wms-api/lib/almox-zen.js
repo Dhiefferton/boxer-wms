@@ -109,7 +109,7 @@ async function moverDoRecebimento({ sku, quantidade, codigoEndereco, origem = 'R
     for (const linha of ordem) {
         if (falta <= 0) break;
         const parte = Math.min(falta, Number(linha.quantity));
-        await zenErpPost(`/material/stockOpUpdate/${linha.id}`, {
+        await erp.estoque.atualizarLinha(linha.id, {
             addressId: destinoId,
             qualityId: linha.quality?.id,
             lotId: linha.lot?.id,
