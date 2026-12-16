@@ -414,6 +414,23 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
                     })).data?.find((l) => String(l.serial?.code || '').trim() === serialZen) || null;
                     if (linha) await pool.query(`UPDATE alocacoes_zen_pendentes SET stock_id = $2 WHERE id = $1`, [r.id, linha.id]);
                 }
+                // Nem pelo serial: se a reserva do pedido no Zen já tem o SKU na quantidade que o WMS separou
+                // (alocado por fora, direto no Zen), conta como alocado em vez de travar para sempre.
+                if (!linha && pedido.reservation_id) {
+                    const naReserva = (await zenErpGet('/material/stock', {
+                        q: `reservation.id==${pedido.reservation_id};productPacking.product.code=='${r.sku}'`, max: 200,
+                    })).data || [];
+                    const reservado = naReserva.reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+                    const { rows: [{ n: jaAlocados }] } = await pool.query(
+                        `SELECT count(*)::int AS n FROM alocacoes_zen_pendentes
+                          WHERE pedido_id = $1 AND sku = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL`, [pedido.id, r.sku]);
+                    if (reservado >= jaAlocados + 1) {
+                        await pool.query(`UPDATE alocacoes_zen_pendentes SET alocado_em = now(), processando_ate = NULL, erro = NULL,
+                                                 zen_stock_id = $2 WHERE id = $1`, [r.id, naReserva[0]?.id || null]);
+                        console.log(`[separacao] pedido ${pedido.numero_erp} ${r.sku} ${r.numero_serie || ''}: linha trocada no Zen, reserva já tem ${reservado} - contado como alocado`);
+                        resultado.alocados += 1; continue;
+                    }
+                }
                 if (!linha) { await soltar(r.id, 'linha do serial não existe mais no Zen'); resultado.erros.push(`${r.sku} ${r.numero_serie || ''}: linha não existe mais no Zen`); continue; }
                 if (Number(linha.reservation?.id) === Number(pedido.reservation_id)) {
                     await pool.query(`UPDATE alocacoes_zen_pendentes SET alocado_em = now(), processando_ate = NULL, zen_stock_id = $2, erro = NULL WHERE id = $1`, [r.id, linha.id]);
