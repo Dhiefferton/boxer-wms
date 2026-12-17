@@ -60,6 +60,25 @@ const DEPOSITOS_VALIDOS = ['Maquinas', 'Avarias', 'Verde', 'Vermelho', 'Amarelo'
 // distinguir na tela de Histórico.
 const RESERVATION_ID_DEVOLUCAO = 22919;
 
+// CORRIGIDO (17/12/2026, SKU 100026 - Zen recusou com reservationOpAllocate/error/depositor/invalid):
+// a reserva fixa é da Tekweld (pessoa 1001) e o Zen só aloca linha do MESMO depositante.
+// A busca pegava qualquer linha livre, inclusive estoque de terceiro (ex.: Amer Robótica).
+// Agora só pega linha do depositante da reserva. Rollback sem deploy: DEVOLUCAO_DEPOSITANTE_ID=0 (desliga o filtro).
+const DEPOSITANTE_RESERVA_ID = Number(process.env.DEVOLUCAO_DEPOSITANTE_ID ?? 1001) || 0;
+const filtroDepositante = () => (DEPOSITANTE_RESERVA_ID ? `;depositor.id==${DEPOSITANTE_RESERVA_ID}` : '');
+
+// Quando não acha linha própria: diz se existe linha livre de terceiro (motivo de verdade pro operador)
+async function avisoEstoqueDeTerceiro(filtroBase) {
+    if (!DEPOSITANTE_RESERVA_ID) return '';
+    try {
+        const r = await erp.estoque.linhas({ q: filtroBase, max: 5 });
+        const nomes = [...new Set((r.data || [])
+            .filter((l) => l?.depositor?.id != null && Number(l.depositor.id) !== DEPOSITANTE_RESERVA_ID)
+            .map((l) => l.depositor.fantasyName || l.depositor.name))];
+        return nomes.length ? ` Só há saldo livre de terceiro (depositante: ${nomes.join(', ')}) - não pode ser usado nessa reserva da Tekweld; ajuste o depositante/saldo no Zen.` : '';
+    } catch { return ''; }
+}
+
 // CORRIGIDO (14/10/2026, a pedido do Dhiefferton - "quando manda pra avaria, o
 // serial não deve voltar pra posição de picking"): unidade avariada NÃO volta
 // pro picking (não fica disponível pra separação). Ela sai da posição do
@@ -235,13 +254,11 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
         // serial que geramos aqui não existe no Zen, então não faz
         // sentido procurar por ele lá; pega qualquer linha livre da
         // área de origem (ORIGEM_ZEN_CODIGO) pra esse produto).
-        const respostaEstoque = await erp.estoque.linhas({
-            q: `reservation.id==0;address.code=='${ORIGEM_ZEN_CODIGO}';type==REGULAR;productPacking.product.code=='${unidade.sku}'`,
-            max: 1,
-        });
+        const filtroBipar = `reservation.id==0;address.code=='${ORIGEM_ZEN_CODIGO}';type==REGULAR;productPacking.product.code=='${unidade.sku}'`;
+        const respostaEstoque = await erp.estoque.linhas({ q: filtroBipar + filtroDepositante(), max: 1 });
         const linhaDisponivel = respostaEstoque.data?.[0];
         if (!linhaDisponivel) {
-            return res.status(409).json({ erro: `Sem estoque disponível na área ${ORIGEM_ZEN_CODIGO} do ZenERP pro produto ${unidade.sku}` });
+            return res.status(409).json({ erro: `Sem estoque disponível na área ${ORIGEM_ZEN_CODIGO} do ZenERP pro produto ${unidade.sku}.${await avisoEstoqueDeTerceiro(filtroBipar)}` });
         }
 
         // 2. Aloca 1 unidade dessa linha na reserva fixa de devolução.
@@ -560,13 +577,11 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         const origem = await origemDoSaldo(pool, unidade.id, req);
         if (origem.bloqueio) return res.status(409).json({ erro: origem.bloqueio });
 
-        const respostaEstoque = await erp.estoque.linhas({
-            q: `reservation.id==0;${origem.filtro};type==REGULAR;productPacking.product.code=='${unidade.sku}'`,
-            max: 1,
-        });
+        const filtroAjuste = `reservation.id==0;${origem.filtro};type==REGULAR;productPacking.product.code=='${unidade.sku}'`;
+        const respostaEstoque = await erp.estoque.linhas({ q: filtroAjuste + filtroDepositante(), max: 1 });
         const linhaDisponivel = respostaEstoque.data?.[0];
         if (!linhaDisponivel) {
-            return res.status(409).json({ erro: `${mensagemSemSaldo(origem, unidade.sku)} Nada foi alterado.` });
+            return res.status(409).json({ erro: `${mensagemSemSaldo(origem, unidade.sku)}${await avisoEstoqueDeTerceiro(filtroAjuste)} Nada foi alterado.` });
         }
         if (Number(linhaDisponivel.address?.id) === enderecoDestinoId) {
             return res.status(409).json({ erro: `A linha livre do Zen já está no endereço do ${deposito}. Nada foi alterado - confira o saldo no Zen.` });
