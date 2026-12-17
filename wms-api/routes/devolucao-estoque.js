@@ -37,7 +37,7 @@ const { zenErpGet, zenErpPost } = require('../poller');
 const erp = require('../erp'); // camada única do ERP
 const { exigirCargo } = require('../auth');
 const { registrarMovimento } = require('../ledger');
-const { moverEReverterLinha, avisoDoZen } = require('../lib/zen-endereco');
+const { moverEReverterLinha, moverLinhaSemReserva, avisoDoZen } = require('../lib/zen-endereco');
 const { DEPOSITOS_COM_SALDO_PROPRIO, garantirColuna, origemDoSaldo, mensagemSemSaldo } = require('../lib/deposito-zen');
 const configuracoes = require('../lib/configuracoes');
 const { flagAtiva } = require('../lib/feature-flags');
@@ -61,22 +61,22 @@ const DEPOSITOS_VALIDOS = ['Maquinas', 'Avarias', 'Verde', 'Vermelho', 'Amarelo'
 const RESERVATION_ID_DEVOLUCAO = 22919;
 
 // CORRIGIDO (17/12/2026, SKU 100026 - Zen recusou com reservationOpAllocate/error/depositor/invalid):
-// a reserva fixa é da Tekweld (pessoa 1001) e o Zen só aloca linha do MESMO depositante.
-// A busca pegava qualquer linha livre, inclusive estoque de terceiro (ex.: Amer Robótica).
-// Agora só pega linha do depositante da reserva. Rollback sem deploy: DEVOLUCAO_DEPOSITANTE_ID=0 (desliga o filtro).
+// a reserva fixa 22919 é da Tekweld (pessoa 1001) e o Zen só aloca nela linha do MESMO depositante.
+// Pedido do Dhiefferton: "libere para que o sistema use qualquer linha livre". Então: prefere linha
+// da Tekweld (fluxo normal: aloca -> move -> reverte); se só houver linha de terceiro (ex.: Amer
+// Robótica), usa essa linha SEM reserva - só muda o endereço no Zen (moverLinhaSemReserva).
+// DEVOLUCAO_DEPOSITANTE_ID=0 desliga a preferência (volta a pegar a primeira linha livre e alocar).
 const DEPOSITANTE_RESERVA_ID = Number(process.env.DEVOLUCAO_DEPOSITANTE_ID ?? 1001) || 0;
-const filtroDepositante = () => (DEPOSITANTE_RESERVA_ID ? `;depositor.id==${DEPOSITANTE_RESERVA_ID}` : '');
 
-// Quando não acha linha própria: diz se existe linha livre de terceiro (motivo de verdade pro operador)
-async function avisoEstoqueDeTerceiro(filtroBase) {
-    if (!DEPOSITANTE_RESERVA_ID) return '';
-    try {
-        const r = await erp.estoque.linhas({ q: filtroBase, max: 5 });
-        const nomes = [...new Set((r.data || [])
-            .filter((l) => l?.depositor?.id != null && Number(l.depositor.id) !== DEPOSITANTE_RESERVA_ID)
-            .map((l) => l.depositor.fantasyName || l.depositor.name))];
-        return nomes.length ? ` Só há saldo livre de terceiro (depositante: ${nomes.join(', ')}) - não pode ser usado nessa reserva da Tekweld; ajuste o depositante/saldo no Zen.` : '';
-    } catch { return ''; }
+async function buscarLinhaLivre(filtroBase) {
+    if (DEPOSITANTE_RESERVA_ID) {
+        const propria = (await erp.estoque.linhas({ q: `${filtroBase};depositor.id==${DEPOSITANTE_RESERVA_ID}`, max: 1 })).data?.[0];
+        if (propria) return { linha: propria, deTerceiro: false };
+    }
+    const qualquer = (await erp.estoque.linhas({ q: filtroBase, max: 1 })).data?.[0];
+    if (!qualquer) return { linha: null, deTerceiro: false };
+    const deTerceiro = !!DEPOSITANTE_RESERVA_ID && qualquer.depositor?.id != null && Number(qualquer.depositor.id) !== DEPOSITANTE_RESERVA_ID;
+    return { linha: qualquer, deTerceiro };
 }
 
 // CORRIGIDO (14/10/2026, a pedido do Dhiefferton - "quando manda pra avaria, o
@@ -255,14 +255,13 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
         // sentido procurar por ele lá; pega qualquer linha livre da
         // área de origem (ORIGEM_ZEN_CODIGO) pra esse produto).
         const filtroBipar = `reservation.id==0;address.code=='${ORIGEM_ZEN_CODIGO}';type==REGULAR;productPacking.product.code=='${unidade.sku}'`;
-        const respostaEstoque = await erp.estoque.linhas({ q: filtroBipar + filtroDepositante(), max: 1 });
-        const linhaDisponivel = respostaEstoque.data?.[0];
+        const { linha: linhaDisponivel, deTerceiro } = await buscarLinhaLivre(filtroBipar);
         if (!linhaDisponivel) {
-            return res.status(409).json({ erro: `Sem estoque disponível na área ${ORIGEM_ZEN_CODIGO} do ZenERP pro produto ${unidade.sku}.${await avisoEstoqueDeTerceiro(filtroBipar)}` });
+            return res.status(409).json({ erro: `Sem estoque disponível na área ${ORIGEM_ZEN_CODIGO} do ZenERP pro produto ${unidade.sku}` });
         }
 
-        // 2. Aloca 1 unidade dessa linha na reserva fixa de devolução.
-        await chamarComVerificacao(
+        // 2. Aloca 1 unidade dessa linha na reserva fixa de devolução (linha de terceiro não passa pela reserva).
+        if (!deTerceiro) await chamarComVerificacao(
             () => erp.reservas.alocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1,
                 {}
             ),
@@ -455,7 +454,15 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
             // recusar, a bipagem vale e a resposta traz `avisoZen` pra mover na mão.
             // Endereço por depósito em Configurações (endereco_zen_devolucao_<depósito>,
             // 0 = não move). Ver lib/zen-endereco.js.
-            const zenEndereco = await moverEReverterLinha({
+            const zenEndereco = deTerceiro ? await moverLinhaSemReserva({
+                linha: linhaDisponivel,
+                sku: unidade.sku,
+                enderecoChave: `endereco_zen_devolucao_${unidade.deposito.toLowerCase()}`,
+                flagMover: 'devolucao_alterar_endereco_zen',
+                envMover: 'DEVOLUCAO_ALTERAR_ENDERECO_ZEN_DESLIGADO',
+                tag: 'devolucao-estoque',
+                req,
+            }) : await moverEReverterLinha({
                 stockId: linhaDisponivel.id,
                 modelo: linhaDisponivel,
                 sku: unidade.sku,
@@ -476,7 +483,8 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
                 deposito: unidade.deposito,
                 enderecoPickingCodigo,
                 foraDoEstoque: naoVoltaPraPicking,
-                reservaZen: RESERVATION_ID_DEVOLUCAO,
+                reservaZen: deTerceiro ? null : RESERVATION_ID_DEVOLUCAO,
+                estoqueDeTerceiro: deTerceiro ? (linhaDisponivel.depositor?.fantasyName || linhaDisponivel.depositor?.name || true) : undefined,
                 palletZerado,
                 enderecoZen: zenEndereco.status,
                 alocacaoZen: zenEndereco.reversao?.status,
@@ -578,17 +586,16 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         if (origem.bloqueio) return res.status(409).json({ erro: origem.bloqueio });
 
         const filtroAjuste = `reservation.id==0;${origem.filtro};type==REGULAR;productPacking.product.code=='${unidade.sku}'`;
-        const respostaEstoque = await erp.estoque.linhas({ q: filtroAjuste + filtroDepositante(), max: 1 });
-        const linhaDisponivel = respostaEstoque.data?.[0];
+        const { linha: linhaDisponivel, deTerceiro } = await buscarLinhaLivre(filtroAjuste);
         if (!linhaDisponivel) {
-            return res.status(409).json({ erro: `${mensagemSemSaldo(origem, unidade.sku)}${await avisoEstoqueDeTerceiro(filtroAjuste)} Nada foi alterado.` });
+            return res.status(409).json({ erro: `${mensagemSemSaldo(origem, unidade.sku)} Nada foi alterado.` });
         }
         if (Number(linhaDisponivel.address?.id) === enderecoDestinoId) {
             return res.status(409).json({ erro: `A linha livre do Zen já está no endereço do ${deposito}. Nada foi alterado - confira o saldo no Zen.` });
         }
 
-        // aloca na reserva de passagem (mesma verificação do resto do arquivo)
-        await chamarComVerificacao(
+        // aloca na reserva de passagem (mesma verificação do resto do arquivo); linha de terceiro não passa pela reserva
+        if (!deTerceiro) await chamarComVerificacao(
             () => erp.reservas.alocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1, {}),
             () => erp.estoque.linhas({ q: `id==${linhaDisponivel.id}`, max: 1 }).then((r) => r.data?.[0]?.reservation?.id ?? null),
             RESERVATION_ID_DEVOLUCAO
@@ -618,13 +625,21 @@ router.post('/ajustar-deposito', exigirCargo('recebimento_reposicao'), async (re
         } catch (erroWms) {
             await client.query('ROLLBACK').catch(() => {});
             // já alocou no Zen mas o WMS não gravou: solta a alocação (melhor esforço), pra não ficar linha presa
-            await erp.reservas.desalocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1, {}).catch(() => {});
+            if (!deTerceiro) await erp.reservas.desalocar(RESERVATION_ID_DEVOLUCAO, linhaDisponivel.id, 1, {}).catch(() => {});
             throw erroWms;
         } finally {
             client.release();
         }
 
-        const zenEndereco = await moverEReverterLinha({
+        const zenEndereco = deTerceiro ? await moverLinhaSemReserva({
+            linha: linhaDisponivel,
+            sku: unidade.sku,
+            enderecoChave,
+            flagMover: 'devolucao_alterar_endereco_zen',
+            envMover: 'DEVOLUCAO_ALTERAR_ENDERECO_ZEN_DESLIGADO',
+            tag: 'devolucao-ajuste-deposito',
+            req,
+        }) : await moverEReverterLinha({
             stockId: linhaDisponivel.id,
             modelo: linhaDisponivel,
             sku: unidade.sku,

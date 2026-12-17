@@ -222,6 +222,72 @@ async function moverEReverterLinha({ stockId, modelo, sku, reservaId, enderecoCh
     }
 }
 
+// LINHA DE TERCEIRO (17/12/2026, SKU 100026 - depositante Amer Robótica): o Zen só aloca na
+// reserva 22919 linha do depositante dela (Tekweld) - "reservationOpAllocate/error/depositor/invalid".
+// Pedido do Dhiefferton: "libere para que o sistema use qualquer linha livre". Então, quando a linha
+// livre é de outro depositante, não passa pela reserva: só muda o endereço dela (stockOpUpdate, mesmo
+// corpo do fluxo normal) e confere. Mesmas regras: roda depois do WMS gravado e NUNCA lança erro.
+async function moverLinhaSemReserva({ linha: modelo, sku, enderecoChave, flagMover, envMover, tag, req }) {
+    try {
+        if (!(await ligado(flagMover, envMover, req))) return { status: 'desligado' };
+        const enderecoId = Number(await configuracoes.valor(pool, enderecoChave));
+        if (!enderecoId) return { status: 'sem_endereco' };
+        const linha = (await consultar(`id==${modelo.id}`))[0];
+        if (!linha) return { status: 'erro', mensagem: 'Bipado no WMS, mas não achei a linha de estoque (de terceiro) no ZenERP - mova o endereço manualmente (Alterar estoque).' };
+        if (Number(linha.address?.id) === enderecoId) return { status: 'ja_estava', stockId: linha.id, reversao: { status: 'sem_reserva' } };
+        if (linha.reservation?.id) return { status: 'erro', mensagem: `Bipado no WMS, mas a linha ${linha.id} do ZenERP foi reservada por outro processo - mova o endereço manualmente (Alterar estoque).` };
+        const serialDoZen = serialDoZenValido(linha);
+        const corpo = {
+            addressId: enderecoId,
+            qualityId: linha.quality?.id,
+            lotId: linha.lot?.id,
+            serialId: linha.serial?.id,
+            expirationDate: linha.expirationDate,
+            handlingUnitId: linha.handlingUnit?.id,
+            tags: linha.tags,
+            quantity: linha.quantity,
+        };
+        const depositante = linha.depositor?.id;
+        const filtroDestino = `address.id==${enderecoId};productPacking.product.code=='${sku}'${depositante ? `;depositor.id==${depositante}` : ''}`;
+        const idsAntes = new Set((await consultar(filtroDestino, 200).catch(() => [])).map((l) => Number(l.id)));
+        let erroChamada = null;
+        let resposta = null;
+        try {
+            resposta = await erp.estoque.atualizarLinha(linha.id, corpo);
+        } catch (erro) {
+            erroChamada = erro;
+        }
+        const idNovo = resposta?.data?.id ?? null;
+        const certa = (l) => l && Number(l.address?.id) === enderecoId;
+        for (let tentativa = 0; tentativa < 3; tentativa++) {
+            if (tentativa > 0 || erroChamada) await aguardar(1500);
+            let depois = null;
+            if (idNovo) depois = (await consultar(`id==${idNovo}`).catch(() => []))[0] || null;
+            if (!certa(depois) && serialDoZen) depois = (await consultar(`serial.code=='${serialDoZen}'`).catch(() => []))[0] || null;
+            if (!certa(depois)) depois = (await consultar(`id==${linha.id}`).catch(() => []))[0] || null;
+            if (!certa(depois)) {
+                depois = (await consultar(filtroDestino, 200).catch(() => []))
+                    .filter((l) => certa(l) && !idsAntes.has(Number(l.id)))
+                    .sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+            }
+            if (certa(depois)) {
+                console.log(`[${tag}] endereço no Zen (linha de terceiro, sem reserva): linha ${linha.id} -> ${depois.id} (endereço ${enderecoId})`);
+                return { status: 'movido', stockId: depois.id, reversao: { status: 'sem_reserva' } };
+            }
+        }
+        const detalhe = erroChamada?.response?.data ? JSON.stringify(erroChamada.response.data) : erroChamada?.message;
+        console.warn(`[${tag}] endereço no Zen NÃO movido (linha de terceiro ${linha.id}): ${detalhe || 'sem erro, mas o endereço não mudou'}`);
+        const motivo = erroChamada?.response?.data?.message || (typeof erroChamada?.response?.data === 'string' ? erroChamada.response.data : '');
+        return {
+            status: 'erro',
+            mensagem: `Bipado no WMS, mas o ZenERP NÃO mudou o endereço da linha ${linha.id} (estoque de terceiro)${erroChamada?.response?.status ? ` - HTTP ${erroChamada.response.status}${motivo ? `: ${String(motivo).slice(0, 200)}` : ''}` : ''}. Mova manualmente (Alterar estoque).`,
+        };
+    } catch (erro) {
+        console.error(`[${tag}] falha ao mover linha de terceiro no Zen (não crítico):`, erro?.response?.data || erro.message);
+        return { status: 'erro', mensagem: 'Bipado no WMS, mas não consegui falar com o ZenERP pra mudar o endereço (estoque de terceiro). Mova manualmente (Alterar estoque).' };
+    }
+}
+
 // Texto de aviso pro coletor (vazio quando deu tudo certo, estava desligado ou sem endereço)
 function avisoDoZen(r) {
     if (r?.status === 'erro') return { avisoZen: r.mensagem };
@@ -229,4 +295,4 @@ function avisoDoZen(r) {
     return {};
 }
 
-module.exports = { moverEReverterLinha, avisoDoZen };
+module.exports = { moverEReverterLinha, moverLinhaSemReserva, avisoDoZen };
