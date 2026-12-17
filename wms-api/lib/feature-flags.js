@@ -287,9 +287,10 @@ async function flagsPreparado(pool) {
 async function prepararFlags(pool) {
     const client = await pool.connect();
     try {
-        await client.query('SELECT pg_advisory_lock(727003)');
+        // trava só dentro da transação (funciona também no pooler de transação, porta 6543)
         try {
             await client.query('BEGIN');
+            await client.query('SELECT pg_advisory_xact_lock(727003)');
             const antes = await client.query(`SELECT to_regclass('public.${TABELA}') IS NOT NULL AS existe`);
             const criada = !antes.rows[0].existe;
             await client.query(`CREATE TABLE IF NOT EXISTS ${TABELA} (
@@ -309,8 +310,6 @@ async function prepararFlags(pool) {
         } catch (erro) {
             await client.query('ROLLBACK').catch(() => {});
             throw erro;
-        } finally {
-            await client.query('SELECT pg_advisory_unlock(727003)').catch(() => {});
         }
     } finally {
         client.release();
