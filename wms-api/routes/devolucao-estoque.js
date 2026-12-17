@@ -473,7 +473,14 @@ router.post('/bipar', exigirCargo('recebimento_reposicao'), async (req, res) => 
         }
     } catch (erro) {
         console.error(erro?.response?.data || erro);
-        res.status(502).json({ erro: 'Falha ao processar a bipagem', detalhe: erro?.response?.data || erro.message });
+        // mostra o motivo de verdade (Zen ou banco) na tela do coletor, não só a frase genérica
+        const dz = erro?.response?.data;
+        const motivo = (typeof dz === 'string' ? dz : (dz?.message || dz?.erro || dz?.error || (dz ? JSON.stringify(dz) : ''))) || erro?.message || '';
+        const origem = erro?.response ? `ZenERP respondeu ${erro.response.status}` : 'Erro interno';
+        res.status(502).json({
+            erro: `Falha ao processar a bipagem - ${origem}${motivo ? `: ${String(motivo).slice(0, 300)}` : ''}`,
+            detalhe: dz || erro.message,
+        });
     }
 });
 
