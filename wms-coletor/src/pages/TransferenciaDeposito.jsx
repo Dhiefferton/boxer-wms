@@ -344,8 +344,11 @@ export default function TransferenciaDeposito() {
                     {ultimoResultado.modo !== 'retorno' && ultimoResultado.voltouPraPicking && (
                         <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Voltou pro picking · posição {ultimoResultado.enderecoPickingCodigo}</p>
                     )}
-                    {ultimoResultado.modo === 'retorno' && (
+                    {ultimoResultado.modo === 'retorno' && !ultimoResultado.somenteZen && (
                         <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Posição {ultimoResultado.enderecoPickingCodigo}</p>
+                    )}
+                    {ultimoResultado.modo === 'retorno' && ultimoResultado.somenteZen && (
+                        <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Serial só do ZenERP: não entra no estoque do WMS (igual à saída)</p>
                     )}
                     {ultimoResultado.modo === 'retorno' && (ultimoResultado.enderecoZen === 'movido' || ultimoResultado.enderecoZen === 'ja_estava') && !ultimoResultado.avisoZen && (
                         <p style={{ fontSize: 12, color: 'var(--success-text)' }}>Zen: linha de volta em {ultimoResultado.destinoZen || 'MAQ'} e alocação revertida</p>
@@ -515,7 +518,7 @@ export default function TransferenciaDeposito() {
                     </p>
                     {historico.map((item, i) => (
                         <p key={i} style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '2px 0' }}>
-                            {item.produto} · {item.numeroSerie} · {item.modo === 'retorno' ? `Devolvido (${item.enderecoPickingCodigo})` : item.destino}
+                            {item.produto} · {item.numeroSerie} · {item.modo === 'retorno' ? `Devolvido (${item.somenteZen ? 'só Zen' : item.enderecoPickingCodigo})` : item.destino}
                         </p>
                     ))}
                 </div>

@@ -37,7 +37,7 @@ const { cancelarTarefasSemEstoqueSuficiente } = require('../lib/reposicao');
 const configuracoes = require('../lib/configuracoes');
 const { flagAtiva } = require('../lib/feature-flags');
 const { origemDoSaldo, mensagemSemSaldo, garantirColuna: garantirColunaDeposito } = require('../lib/deposito-zen');
-const { moverEReverterLinha } = require('../lib/zen-endereco');
+const { moverEReverterLinha, moverLinhaSemReserva } = require('../lib/zen-endereco');
 const { identidadeZen } = require('../lib/zen-serial');
 
 const router = express.Router();
@@ -1801,6 +1801,96 @@ async function ajustarZenNoRetorno({ unidade, ultimaMov, req }) {
     }
 }
 
+// ============================================================
+// RETORNO DE SERIAL QUE SÓ EXISTE NO ZEN (17/12/2026, serial #487882 / SKU 100207, saiu pra Engenharia
+// em 16/12 como "serial não é nosso"): a Saída desse tipo não mexe no estoque do WMS (a unidade nunca
+// esteve em unidades_serializadas) - só aloca/move a linha exata no Zen. Então o Retorno também só
+// mexe no Zen: acha a linha pelo serial e devolve pro endereço do MAQ (endereco_zen_devolucao_maquinas),
+// revertendo a alocação se ainda estiver na reserva da Saída. Só registra o retorno quando o Zen
+// confirmou (se falhar, nada é gravado e dá pra bipar de novo). Mesmos interruptores do Retorno.
+// ============================================================
+async function retornarSerialDoZen({ tentativasDeSerial, serialDigitado, destinosValidos, req }) {
+    const { rows } = await pool.query(
+        `SELECT m.tipo, m.destino_tipo, m.reserva_zen_id, m.produto_id, m.numero_serie_snapshot, m.criado_em, p.sku
+         FROM movimentacoes m JOIN produtos p ON p.id = m.produto_id
+         WHERE m.numero_serie_snapshot = ANY($1) AND m.unidade_serializada_id IS NULL
+           AND m.tipo IN ('transferencia_deposito', 'transferencia_deposito_retorno')
+         ORDER BY m.criado_em DESC LIMIT 1`,
+        [tentativasDeSerial]
+    );
+    const mov = rows[0];
+    if (!mov) {
+        return { http: 404, body: { erro: `Serial não encontrado (bipado "${serialDigitado}", tentei buscar como ${tentativasDeSerial.join(' e ')})` } };
+    }
+    const serial = mov.numero_serie_snapshot;
+    if (mov.tipo === 'transferencia_deposito_retorno') {
+        return { http: 409, body: { erro: `Serial ${serial} já foi retornado em ${new Date(mov.criado_em).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}` } };
+    }
+    if (!destinosValidos.includes(mov.destino_tipo)) {
+        return { http: 409, body: { erro: `Serial ${serial} não saiu pela Transferência de Depósito - não dá pra devolver por essa tela` } };
+    }
+    const ctx = { colaboradorId: req?.usuario?.id, cargo: req?.usuario?.cargo };
+    if (process.env.RETORNO_DEPOSITO_ZEN_DESLIGADO === '1' || !(await flagAtiva(pool, 'transferencia_retorno_zen', ctx))) {
+        return { http: 409, body: { erro: `Serial ${serial} só existe no ZenERP e o retorno pelo Zen está desligado (função "transferencia_retorno_zen") - ajuste no Zen manualmente.` } };
+    }
+    const linha = (await erp.estoque.linhas({ q: `serial.code=='${serial}'`, max: 1 })).data?.[0];
+    if (!linha) {
+        return { http: 409, body: { erro: `Serial ${serial} (SKU ${mov.sku}) não foi achado no ZenERP - confira no Zen.` } };
+    }
+    const reservaSaida = Number(mov.reserva_zen_id) || 0;
+    const reservaLinha = Number(linha.reservation?.id) || 0;
+    if (reservaLinha && reservaLinha !== reservaSaida) {
+        return { http: 409, body: { erro: `Serial ${serial} está na reserva ${reservaLinha} do ZenERP (outro processo) - não mexi. Confira no Zen.` } };
+    }
+    const enderecoChave = 'endereco_zen_devolucao_maquinas';
+    const zen = reservaLinha
+        ? await moverEReverterLinha({
+            stockId: linha.id, modelo: linha, sku: mov.sku, reservaId: reservaLinha, enderecoChave,
+            flagMover: 'transferencia_alterar_endereco_zen', envMover: 'TRANSFERENCIA_ALTERAR_ENDERECO_ZEN_DESLIGADO',
+            flagReverter: 'transferencia_reverter_alocacao_zen', envReverter: 'TRANSFERENCIA_REVERTER_ALOCACAO_ZEN_DESLIGADO',
+            tag: 'transferencia-retorno-zen', req,
+        })
+        : await moverLinhaSemReserva({
+            linha, sku: mov.sku, enderecoChave,
+            flagMover: 'transferencia_alterar_endereco_zen', envMover: 'TRANSFERENCIA_ALTERAR_ENDERECO_ZEN_DESLIGADO',
+            tag: 'transferencia-retorno-zen', req,
+        });
+    if (zen.status !== 'movido' && zen.status !== 'ja_estava') {
+        const motivo = zen.status === 'sem_endereco'
+            ? 'o endereço do MAQ no ZenERP não está configurado (Configurações > Endereço do ZenERP por depósito)'
+            : zen.status === 'desligado' ? 'a mudança de endereço no Zen está desligada (transferencia_alterar_endereco_zen)'
+            : (zen.mensagem || 'o ZenERP não confirmou a mudança de endereço');
+        return { http: 502, body: { erro: `Serial ${serial} não foi retornado: ${motivo}. Nada foi gravado - pode bipar de novo.` } };
+    }
+    await registrarMovimentacao({
+        produtoId: mov.produto_id,
+        tipo: 'transferencia_deposito_retorno',
+        quantidade: 1,
+        origemTipo: 'externo',
+        destinoTipo: 'externo',
+        operador: req.usuario.nome,
+        unidadeSerializadaId: null,
+        numeroSerieSnapshot: serial,
+        ...identidadeZen(linha),
+    });
+    const avisoReversao = zen.reversao?.status === 'erro' ? { avisoZen: zen.reversao.mensagem } : {};
+    return {
+        http: 200,
+        body: {
+            status: 'retornado',
+            produto: mov.sku,
+            numeroSerie: serial,
+            somenteZen: true,
+            enderecoPickingCodigo: null,
+            enderecoZen: zen.status,
+            alocacaoZen: zen.reversao?.status,
+            destinoZen: 'MAQ',
+            mensagem: `Serial do ZenERP: a linha voltou pro MAQ no Zen (no WMS esse serial não fica no estoque, igual à saída).`,
+            ...avisoReversao,
+        },
+    };
+}
+
 // POST /transferencia-deposito/retornar
 // Body: { serial }
 //
@@ -1866,9 +1956,9 @@ router.post('/retornar', exigirCargo('recebimento_reposicao'), async (req, res) 
         );
         const unidade = unidadeRows[0];
         if (!unidade) {
-            return res.status(404).json({
-                erro: `Serial não encontrado (bipado "${serialDigitado}", tentei buscar como ${tentativasDeSerial.join(' e ')})`,
-            });
+            // serial que só existe no Zen (saiu como "serial não é nosso"): retorno só no Zen
+            const r = await retornarSerialDoZen({ tentativasDeSerial, serialDigitado, destinosValidos, req });
+            return res.status(r.http).json(r.body);
         }
         if (unidade.status !== 'removido') {
             return res.status(409).json({
