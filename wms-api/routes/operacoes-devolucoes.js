@@ -6,7 +6,7 @@
 //  • as notas de devolução do Zen (mesmo filtro da tela Devolução (NF): perfis fiscais + tag), as mais recentes;
 //  • as notas já abertas no WMS (notas_devolucao), com o andamento e os itens.
 // Segredo FROTAS_API_SECRET (servidor com servidor). Só leitura.
-// GET /operacoes/devolucoes?max=200 → { notas: [{ id, numero, data, cliente, valorTotal, statusFiscal, status, itens: [...] }] }
+// GET /operacoes/devolucoes?max=200 → { notas: [{ id, numero, data, cliente, valorTotal, statusFiscal, status, itens: [...], seriais: [{ serial, sku }] }] }
 // ============================================================
 const express = require('express');
 const pool = require('../db');
@@ -51,7 +51,11 @@ router.get('/devolucoes', autorizado, async (req, res) => {
             `SELECT nd.numero_erp_id, nd.numero, nd.cliente, nd.data_nota, nd.valor_total, nd.status, nd.criado_em, nd.atualizado_em,
                     COALESCE(json_agg(json_build_object('sku', i.sku, 'descricao', i.descricao, 'quantidade', i.quantidade_esperada,
                         'boa', i.quantidade_boa, 'defeituosa', i.quantidade_defeituosa, 'automatico', i.recebido_automaticamente)
-                        ORDER BY i.criado_em) FILTER (WHERE i.id IS NOT NULL), '[]') AS itens
+                        ORDER BY i.criado_em) FILTER (WHERE i.id IS NOT NULL), '[]') AS itens,
+                    -- 18/12/2026: seriais das máquinas recebidas nessa nota (etiqueta gerada no recebimento)
+                    (SELECT COALESCE(json_agg(json_build_object('serial', m.numero_serie_snapshot, 'sku', p.sku) ORDER BY m.criado_em), '[]')
+                       FROM movimentacoes m JOIN produtos p ON p.id = m.produto_id
+                      WHERE m.origem_tipo = 'nota_devolucao' AND m.origem_id = nd.id AND m.numero_serie_snapshot IS NOT NULL) AS seriais
                FROM notas_devolucao nd LEFT JOIN nf_devolucao_itens i ON i.nota_id = nd.id
               GROUP BY nd.id`
         );
@@ -62,6 +66,7 @@ router.get('/devolucoes', autorizado, async (req, res) => {
                 id: Number(l.numero_erp_id), numero: z.numero || l.numero, data: z.data || (l.data_nota ? new Date(l.data_nota).toISOString().slice(0, 10) : null),
                 cliente: z.cliente || l.cliente, valorTotal: z.valorTotal ?? (l.valor_total != null ? Number(l.valor_total) : null),
                 statusFiscal: z.statusFiscal || null, status: l.status || 'em_andamento', itens: l.itens || [],
+                seriais: [...new Map((l.seriais || []).map((x) => [x.serial, x])).values()],
                 recebidaEm: l.atualizado_em || l.criado_em || null,
             });
         }
