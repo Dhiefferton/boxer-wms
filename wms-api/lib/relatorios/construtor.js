@@ -212,13 +212,21 @@ const BASES = [
                     WHEN m3.origem_tipo = 'pedido' THEN m3.origem_id END AS pedido_id FROM movimentacoes m3
                     WHERE m3.unidade_serializada_id = u.id ORDER BY m3.criado_em DESC LIMIT 1) ult ON true` },
             upe: { sql: 'LEFT JOIN pedidos upe ON upe.id = ult.pedido_id', requer: ['ult'] },
+            // 18/12/2026: endereço de verdade da unidade - no pallet (endereço do pallet) ou, solta em estoque,
+            // a posição de picking do produto (o picking guarda só saldo por posição, não série por série)
+            loc: { sql: `LEFT JOIN pallets_vertical palA ON palA.id = u.pallet_id
+                    LEFT JOIN enderecos ePal ON ePal.id = palA.endereco_id
+                    LEFT JOIN LATERAL (SELECT string_agg(eP.codigo, ', ' ORDER BY eP.codigo) AS codigo
+                        FROM unidades_picking upk JOIN enderecos eP ON eP.id = upk.endereco_id
+                        WHERE upk.produto_id = u.produto_id AND upk.quantidade > 0) pk
+                      ON u.status = 'em_estoque' AND u.pallet_id IS NULL AND u.endereco_id IS NULL` },
         },
         colunas: [
             col('serie', 'Série', 'u.numero_serie', { padrao: true }),
             col('sku', 'SKU', 'p.sku', { padrao: true }),
             col('descricao', 'Descrição', 'p.descricao', { padrao: true }),
             col('status', 'Status', "CASE u.status WHEN 'em_estoque' THEN 'Em estoque' WHEN 'separado' THEN 'Separado' ELSE u.status END", { padrao: true }),
-            col('endereco', 'Endereço', 'e.codigo', { padrao: true }),
+            col('endereco', 'Endereço', 'COALESCE(e.codigo, ePal.codigo, pk.codigo)', { padrao: true, joins: ['loc'] }),
             col('pallet', 'Pallet', 'pal.etiqueta_codigo', { padrao: true, joins: ['pal'] }),
             col('lote', 'Lote', lotesDe('niu.id', 'p.sku'), { joins: ['niu'] }),
             col('nf', 'NF de entrada', 'niu.numero', { joins: ['niu'] }),
@@ -234,7 +242,7 @@ const BASES = [
             fTexto('serie', 'Série', 'u.numero_serie'),
             fTexto('pallet', 'Pallet', 'pal.etiqueta_codigo', { joins: ['pal'] }),
             fTexto('lote', 'Lote', lotesDe('niu.id', 'p.sku'), { joins: ['niu'] }),
-            fTexto('endereco', 'Endereço', 'e.codigo'),
+            fTexto('endereco', 'Endereço', 'COALESCE(e.codigo, ePal.codigo, pk.codigo)', { joins: ['loc'] }),
             fPeriodo('recebido', 'Recebido em', 'u.criado_em'),
         ],
     },
