@@ -23,11 +23,14 @@ function autorizado(req, res, next) {
 
 router.get('/devolucoes', autorizado, async (req, res) => {
     const max = Math.min(Math.max(Number(req.query.max) || 200, 10), 500);
+    // 18/12/2026: ?destino=estoque_devolucao → só as notas CONCLUÍDAS no WMS com essa tag, sem consultar o Zen
+    // (a tela Devoluções só usa essas; consultar o Zen deixava a resposta lenta e a tela dava tempo esgotado)
+    const soDestino = typeof req.query.destino === 'string' && req.query.destino ? req.query.destino : null;
     const avisos = [];
     const porId = new Map();
     try {
-        // 1. Zen (páginas de 100 até "max")
-        try {
+        // 1. Zen (páginas de 100 até "max") — pulado quando pede só um destino
+        if (!soDestino) try {
             const filtro = await nfDevolucao.buscarFiltroFiscalDevolucao();
             if (filtro) {
                 for (let first = 0; first < max; first += 100) {
@@ -58,7 +61,9 @@ router.get('/devolucoes', autorizado, async (req, res) => {
                        FROM movimentacoes m JOIN produtos p ON p.id = m.produto_id
                       WHERE m.origem_tipo = 'nota_devolucao' AND m.origem_id = nd.id AND m.numero_serie_snapshot IS NOT NULL) AS seriais
                FROM notas_devolucao nd LEFT JOIN nf_devolucao_itens i ON i.nota_id = nd.id
-              GROUP BY nd.id`
+              WHERE $1::text IS NULL OR (nd.status = 'concluida' AND to_jsonb(nd) ->> 'destino_recebimento' = $1::text)
+              GROUP BY nd.id`,
+            [soDestino]
         );
         for (const l of rows) {
             const k = String(l.numero_erp_id);
