@@ -157,6 +157,19 @@ async function buscarFiltroFiscalDevolucao() {
     return `(${grupoPerfis});tags==${TAG_DEVOLUCAO_MAQUINA}`;
 }
 
+// 18/12/2026 (pedido do Dhiefferton): no recebimento o colaborador escolhe a tag da nota:
+// 'direto_estoque' (Direto para Estoque) ou 'estoque_devolucao' (Estoque devolução). Só as de
+// Estoque devolução vão para a tela Devoluções do Boxer Operações. Coluna nova, aditiva.
+const DESTINOS_RECEBIMENTO = ['direto_estoque', 'estoque_devolucao'];
+let colunaDestinoOk = null;
+function garantirDestino() {
+    if (!colunaDestinoOk) {
+        colunaDestinoOk = pool.query(`ALTER TABLE notas_devolucao ADD COLUMN IF NOT EXISTS destino_recebimento VARCHAR(30)`)
+            .catch((e) => { colunaDestinoOk = null; throw e; });
+    }
+    return colunaDestinoOk;
+}
+
 function checarConfiguracaoZenErp(res) {
     const faltando = OBRIGATORIAS.filter((chave) => !process.env[chave]);
     if (faltando.length > 0) {
@@ -755,7 +768,12 @@ router.get('/:id/itens', async (req, res) => {
         const statusFinal = notaAtualizada.rows[0]?.status || notaLocal.rows[0].status;
 
         await client.query('COMMIT');
-        res.json({ notaId, status: statusFinal, itens: itensFormatados });
+        let destino = null;
+        try {
+            await garantirDestino();
+            destino = (await pool.query(`SELECT destino_recebimento FROM notas_devolucao WHERE id = $1`, [notaId])).rows[0]?.destino_recebimento || null;
+        } catch (e) { console.error('[nf-devolucao] destino:', e.message); }
+        res.json({ notaId, status: statusFinal, destino, itens: itensFormatados });
     } catch (erro) {
         await client.query('ROLLBACK');
         console.error(erro);
@@ -774,6 +792,24 @@ router.get('/:id/itens', async (req, res) => {
 // movimentação (tipo devolucao_avaria, sem endereço/pallet) - o
 // destino físico dela (assistência técnica, descarte etc.) continua
 // fora do WMS por enquanto, tratado manualmente.
+// PATCH /nf-devolucao/:id/destino  { destino: 'direto_estoque' | 'estoque_devolucao' }  (:id = ID da nota no Zen)
+router.patch('/:id/destino', exigirCargo('recebimento_reposicao'), async (req, res) => {
+    const destino = String(req.body?.destino || '');
+    if (!DESTINOS_RECEBIMENTO.includes(destino)) return res.status(400).json({ erro: 'Escolha "Direto para Estoque" ou "Estoque devolução"' });
+    try {
+        await garantirDestino();
+        const r = await pool.query(
+            `UPDATE notas_devolucao SET destino_recebimento = $2, atualizado_em = now() WHERE numero_erp_id = $1 RETURNING destino_recebimento`,
+            [req.params.id, destino]
+        );
+        if (!r.rowCount) return res.status(404).json({ erro: 'Nota ainda não aberta no WMS' });
+        res.json({ destino: r.rows[0].destino_recebimento });
+    } catch (erro) {
+        console.error(erro);
+        res.status(500).json({ erro: 'Falha ao gravar a tag da nota' });
+    }
+});
+
 router.patch('/itens/:itemId/receber', exigirCargo('recebimento_reposicao'), async (req, res) => {
     const quantidadeBoa = Number(req.body?.quantidadeBoa) || 0;
     const quantidadeDefeituosa = Number(req.body?.quantidadeDefeituosa) || 0;
@@ -783,6 +819,7 @@ router.patch('/itens/:itemId/receber', exigirCargo('recebimento_reposicao'), asy
         return res.status(400).json({ erro: 'Informe quantidadeBoa e/ou quantidadeDefeituosa, maior que zero' });
     }
 
+    try { await garantirDestino(); } catch (e) { console.error('[nf-devolucao] destino:', e.message); }
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -791,7 +828,8 @@ router.patch('/itens/:itemId/receber', exigirCargo('recebimento_reposicao'), asy
         // UPDATE) - ver comentário em nf-importacao.js.
         const item = await client.query(
             `SELECT ndi.id, ndi.nota_id, ndi.sku, ndi.descricao, ndi.quantidade_esperada,
-                    ndi.quantidade_boa, ndi.quantidade_defeituosa, nd.data_nota
+                    ndi.quantidade_boa, ndi.quantidade_defeituosa, nd.data_nota,
+                    to_jsonb(nd) ->> 'destino_recebimento' AS destino_recebimento
              FROM nf_devolucao_itens ndi
              JOIN notas_devolucao nd ON nd.id = ndi.nota_id
              WHERE ndi.id = $1
@@ -803,6 +841,11 @@ router.patch('/itens/:itemId/receber', exigirCargo('recebimento_reposicao'), asy
             return res.status(404).json({ erro: 'Item não encontrado' });
         }
         const atual = item.rows[0];
+        // 18/12/2026: a nota precisa da tag (Direto para Estoque / Estoque devolução) antes de receber
+        if (!DESTINOS_RECEBIMENTO.includes(atual.destino_recebimento)) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ erro: 'Escolha a tag da nota antes de receber: "Direto para Estoque" ou "Estoque devolução"' });
+        }
         const dataRecebimento = atual.data_nota || null;
 
         const jaConfirmado = Number(atual.quantidade_boa) + Number(atual.quantidade_defeituosa);
