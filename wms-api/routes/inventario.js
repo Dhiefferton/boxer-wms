@@ -538,7 +538,7 @@ router.post('/concluir-rodada', async (req, res) => {
 // POST /inventario/excluir-rodada  { dia: 'AAAA-MM-DD', tipo }
 // Exclui um inventário EM ANDAMENTO (a rodada = contagens geradas no mesmo dia e tipo):
 // as tarefas somem do coletor e o acompanhamento deixa de mostrar a rodada.
-// Só rodada com posição ainda por contar (pendente / aguardando 2ª contagem).
+// 18/12/2026: vale para rodada em andamento E concluída.
 // Ajuste de estoque que já foi aplicado por essa rodada NÃO é desfeito
 // (o histórico de movimentações continua) - a tela avisa antes.
 router.post('/excluir-rodada', async (req, res) => {
@@ -565,15 +565,18 @@ router.post('/excluir-rodada', async (req, res) => {
             [idsPais]
         );
         const ids = todos.map((t) => t.id);
-        const emAndamento = todos.some((t) => ['pendente', 'aguardando_segunda'].includes(t.status));
-        if (!emAndamento) {
-            await client.query('ROLLBACK');
-            return res.status(400).json({ erro: 'Esse inventário já terminou - só dá para excluir inventário em andamento' });
-        }
+        // 18/12/2026 (pedido do Dhiefferton): dá para excluir também o inventário já concluído
         const ajustados = todos.filter((t) => ['ajustado', 'aprovado'].includes(t.status)).length;
         await client.query(`DELETE FROM aprovacoes_divergencia WHERE contagem_id = ANY($1::uuid[])`, [ids]);
         await client.query(`DELETE FROM contagens_inventario WHERE contagem_pai_id = ANY($1::uuid[])`, [idsPais]);
         await client.query(`DELETE FROM contagens_inventario WHERE id = ANY($1::uuid[])`, [idsPais]);
+        // conclusão da rodada (se existir a tabela): sai junto, para não sobrar inventário "concluído" vazio
+        await client.query('SAVEPOINT sem_conclusao');
+        try {
+            await client.query(`DELETE FROM inventario_rodadas_conclusao WHERE dia = $1 AND tipo = $2`, [dia, tipo]);
+        } catch (e) {
+            await client.query('ROLLBACK TO SAVEPOINT sem_conclusao');
+        }
         await client.query('COMMIT');
         console.log(`[inventario] rodada ${dia}|${tipo} excluída por ${req.usuario?.nome || '?'}: ${idsPais.length} posições, ${ids.length} contagens, ${ajustados} ajuste(s) já aplicados mantidos`);
         res.json({ ok: true, posicoes: idsPais.length, contagens: ids.length, ajustesMantidos: ajustados });

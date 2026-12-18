@@ -67,7 +67,8 @@ router.get('/', async (req, res) => {
         }
         if (numeroErp) {
             params.push(`%${numeroErp}%`);
-            condicoes.push(`p.numero_erp ILIKE $${params.length}`);
+            // 18/12/2026: busca também pelo nome do cliente
+            condicoes.push(`(p.numero_erp ILIKE $${params.length} OR COALESCE(p.cliente_nome, '') ILIKE $${params.length})`);
         }
         const filtro = condicoes.length ? `WHERE ${condicoes.join(' AND ')}` : '';
 
