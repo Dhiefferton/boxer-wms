@@ -930,4 +930,7 @@ router.patch('/itens/:itemId/receber', exigirCargo('recebimento_reposicao'), asy
     }
 });
 
+// usado por /operacoes/devolucoes (Boxer Operações, tela Devoluções)
+router.buscarFiltroFiscalDevolucao = buscarFiltroFiscalDevolucao;
+
 module.exports = router;

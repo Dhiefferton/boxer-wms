@@ -76,6 +76,8 @@ app.use('/planilhas', planilhasRouter);
 app.use('/operacoes', operacoesUsuariosRouter);
 // /operacoes/pdm-produtos: itens novos do PDM (conferidos no Zen) e descrição/medidas, mandados pelo Boxer Operações (10/12/2026).
 app.use('/operacoes', require('./routes/operacoes-pdm'));
+// /operacoes/devolucoes: notas de devolução para a tela Devoluções do Boxer Operações (18/12/2026), segredo FROTAS_API_SECRET na rota.
+app.use('/operacoes', require('./routes/operacoes-devolucoes'));
 
 // Controle de acesso por permissões (lib/permissoes.js): gate global na
 // frente de todos os módulos abaixo. Modo 'legado' = não faz nada; 'sombra'

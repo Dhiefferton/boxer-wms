@@ -1,0 +1,76 @@
+// ============================================================
+// /operacoes/devolucoes — notas de devolução para a tela "Devoluções" do Boxer Operações (18/12/2026)
+// ============================================================
+// Pedido do Dhiefferton: o quadro Devoluções do Operações puxa todas as notas da tela Devolução (NF).
+// Junta, numa chamada só (em lote):
+//  • as notas de devolução do Zen (mesmo filtro da tela Devolução (NF): perfis fiscais + tag), as mais recentes;
+//  • as notas já abertas no WMS (notas_devolucao), com o andamento e os itens.
+// Segredo FROTAS_API_SECRET (servidor com servidor). Só leitura.
+// GET /operacoes/devolucoes?max=200 → { notas: [{ id, numero, data, cliente, valorTotal, statusFiscal, status, itens: [...] }] }
+// ============================================================
+const express = require('express');
+const pool = require('../db');
+const erp = require('../erp');
+const nfDevolucao = require('./nf-devolucao');
+
+const router = express.Router();
+
+function autorizado(req, res, next) {
+    const segredo = process.env.FROTAS_API_SECRET;
+    if (!segredo || (req.headers.authorization || '') !== `Bearer ${segredo}`) return res.status(401).json({ erro: 'Não autorizado' });
+    next();
+}
+
+router.get('/devolucoes', autorizado, async (req, res) => {
+    const max = Math.min(Math.max(Number(req.query.max) || 200, 10), 500);
+    const avisos = [];
+    const porId = new Map();
+    try {
+        // 1. Zen (páginas de 100 até "max")
+        try {
+            const filtro = await nfDevolucao.buscarFiltroFiscalDevolucao();
+            if (filtro) {
+                for (let first = 0; first < max; first += 100) {
+                    const r = await erp.notasEntrada.listar({ q: filtro, order: '-date', first, max: Math.min(100, max - first) });
+                    const lista = Array.isArray(r.data) ? r.data : r.data?.data || [];
+                    for (const n of lista) {
+                        porId.set(String(n.id), {
+                            id: Number(n.id), numero: n.number != null ? String(n.number) : null, data: n.date || null,
+                            cliente: n.person?.name || n.person?.fantasyName || null, valorTotal: n.totalValue ?? null,
+                            statusFiscal: n.status?.description || n.status || null, status: 'pendente', itens: [],
+                        });
+                    }
+                    if (lista.length < 100) break;
+                }
+            } else avisos.push('sem perfis fiscais de devolução cadastrados');
+        } catch (e) {
+            avisos.push(`Zen: ${e?.response?.data?.message || e.message}`);
+        }
+        // 2. Notas abertas no WMS (todas) + itens, numa consulta
+        const { rows } = await pool.query(
+            `SELECT nd.numero_erp_id, nd.numero, nd.cliente, nd.data_nota, nd.valor_total, nd.status, nd.criado_em, nd.atualizado_em,
+                    COALESCE(json_agg(json_build_object('sku', i.sku, 'descricao', i.descricao, 'quantidade', i.quantidade_esperada,
+                        'boa', i.quantidade_boa, 'defeituosa', i.quantidade_defeituosa, 'automatico', i.recebido_automaticamente)
+                        ORDER BY i.criado_em) FILTER (WHERE i.id IS NOT NULL), '[]') AS itens
+               FROM notas_devolucao nd LEFT JOIN nf_devolucao_itens i ON i.nota_id = nd.id
+              GROUP BY nd.id`
+        );
+        for (const l of rows) {
+            const k = String(l.numero_erp_id);
+            const z = porId.get(k) || {};
+            porId.set(k, {
+                id: Number(l.numero_erp_id), numero: z.numero || l.numero, data: z.data || (l.data_nota ? new Date(l.data_nota).toISOString().slice(0, 10) : null),
+                cliente: z.cliente || l.cliente, valorTotal: z.valorTotal ?? (l.valor_total != null ? Number(l.valor_total) : null),
+                statusFiscal: z.statusFiscal || null, status: l.status || 'em_andamento', itens: l.itens || [],
+                recebidaEm: l.atualizado_em || l.criado_em || null,
+            });
+        }
+        const notas = [...porId.values()].filter((n) => n.id).sort((a, b) => String(b.data || '').localeCompare(String(a.data || '')));
+        res.json({ notas, avisos });
+    } catch (erro) {
+        console.error('[operacoes-devolucoes]', erro);
+        res.status(500).json({ erro: 'Falha ao listar as notas de devolução' });
+    }
+});
+
+module.exports = router;
