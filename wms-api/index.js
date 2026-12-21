@@ -131,6 +131,8 @@ app.use('/ordens-producao', exigirLogin, bloquearEscritaSomenteLeitura, ordensPr
 app.use('/envios', exigirLogin, bloquearEscritaSomenteLeitura, enviosRouter);
 // /acessos: painel Controle de acesso (modo, banco, perfis, exceções, auditoria).
 app.use('/acessos', exigirLogin, exigirCargo('admin'), acessosRouter);
+// 21/12/2026: integração Sankhya (homologação) — pedidos de venda viram ordens de separação
+app.use('/sankhya', exigirLogin, exigirCargo('admin'), require('./routes/sankhya'));
 // /rotulos-status: só leitura, qualquer usuário logado (textos/cores dos status personalizados no painel).
 app.use('/rotulos-status', exigirLogin, rotulosStatusRouter);
 

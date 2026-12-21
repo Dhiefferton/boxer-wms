@@ -973,12 +973,14 @@ WHERE ip.pedido_id = p.id AND (ip.produto_id IS NULL OR COALESCE(pr.separado_pel
 ) AS almox_concluido
 FROM pedidos p
 WHERE p.etapa_separacao NOT IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp', 'revertido_no_zen')
-AND p.reservation_id IS NOT NULL
+AND ((p.reservation_id IS NOT NULL
 AND EXISTS (
 SELECT 1 FROM perfis_separacao ps
 WHERE ps.codigo = p.perfil_separacao_codigo
 AND (p.outgoing_list_id IS NOT NULL OR (to_jsonb(ps) ->> 'termina_ao_finalizar_reserva')::boolean OR (to_jsonb(ps) ->> 'fluxo') = 'so_reserva')
-)
+))
+-- 21/12/2026: ordens vindas do Sankhya (homologação) não têm reserva/lista do Zen
+OR to_jsonb(p) ->> 'erp' = 'sankhya')
 -- perfis que esse colaborador vê (sem nenhum cadastrado = todos)
 AND (NOT EXISTS (SELECT 1 FROM colaborador_perfis_separacao c WHERE c.colaborador_id = $1)
 OR p.perfil_separacao_codigo IN (SELECT c.perfil_codigo FROM colaborador_perfis_separacao c WHERE c.colaborador_id = $1))
