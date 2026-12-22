@@ -43,7 +43,7 @@ const ehZen = (url) => {
 };
 axios.interceptors.request.use((config) => {
     if (emHomologacao() && (ehZen(config.url) || ehZen(config.baseURL))) {
-        return Promise.reject(new Error('ZenERP bloqueado na homologação (o ERP de teste é o Sankhya).'));
+        return Promise.reject(new Error('Homologação: esta ação ainda não foi ligada no Sankhya.'));
     }
     return config;
 });
@@ -51,7 +51,7 @@ if (typeof globalThis.fetch === 'function' && !globalThis.__fetchTenant) {
     const original = globalThis.fetch;
     globalThis.fetch = (entrada, ...resto) => {
         if (emHomologacao() && ehZen(typeof entrada === 'string' ? entrada : entrada?.url)) {
-            return Promise.reject(new Error('ZenERP bloqueado na homologação (o ERP de teste é o Sankhya).'));
+            return Promise.reject(new Error('Homologação: esta ação ainda não foi ligada no Sankhya.'));
         }
         return original(entrada, ...resto);
     };
