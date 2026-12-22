@@ -1675,11 +1675,20 @@ return res.status(409).json({ erro: `Serial ${serialCode} ja foi bipado ou nao e
 }
 unidadeReservada = true;
 } else {
+// 22/12/2026 (ordem 54986, serial #454231): o "Devolver estoque" desfaz o bipe de serial do Zen mas a
+// movimentação 'separacao' continua no histórico - antes isso bloqueava bipar o serial de novo para sempre.
+// Agora só conta como já bipado se o bipe ainda vale: alocação pendente/feita não cancelada, ou (bipes
+// antigos, sem fila de alocação) 'separacao' sem 'cancelamento_separacao' depois dela.
 const { rows: jaBipado } = await pool.query(
-`SELECT id FROM movimentacoes
-WHERE tipo = 'separacao' AND destino_tipo = 'pedido' AND destino_id = $1
-AND numero_serie_snapshot = $2
-LIMIT 1`,
+`SELECT 1 FROM alocacoes_zen_pendentes a
+  WHERE a.pedido_id = $1 AND a.cancelado_em IS NULL AND ltrim(a.numero_serie, '#') = $2
+ UNION ALL
+ SELECT 1 FROM movimentacoes m
+  WHERE m.tipo = 'separacao' AND m.destino_tipo = 'pedido' AND m.destino_id = $1 AND m.numero_serie_snapshot = $2
+    AND NOT EXISTS (SELECT 1 FROM alocacoes_zen_pendentes a2 WHERE a2.pedido_id = $1 AND ltrim(a2.numero_serie, '#') = $2)
+    AND NOT EXISTS (SELECT 1 FROM movimentacoes c WHERE c.tipo = 'cancelamento_separacao' AND c.produto_id = m.produto_id
+                     AND c.origem_tipo = 'pedido' AND c.origem_id = $1 AND c.criado_em > m.criado_em)
+ LIMIT 1`,
 [pedido.id, numeroSerieLimpo]
 );
 if (jaBipado[0]) {
