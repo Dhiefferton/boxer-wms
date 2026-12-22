@@ -1677,15 +1677,14 @@ unidadeReservada = true;
 } else {
 // 22/12/2026 (ordem 54986, serial #454231): o "Devolver estoque" desfaz o bipe de serial do Zen mas a
 // movimentação 'separacao' continua no histórico - antes isso bloqueava bipar o serial de novo para sempre.
-// Agora só conta como já bipado se o bipe ainda vale: alocação pendente/feita não cancelada, ou (bipes
-// antigos, sem fila de alocação) 'separacao' sem 'cancelamento_separacao' depois dela.
+// Agora só conta como já bipado se o bipe ainda vale: alocação ainda pendente, ou 'separacao' sem
+// 'cancelamento_separacao' depois dela (a alocação já feita no Zen continua valendo e é reaproveitada).
 const { rows: jaBipado } = await pool.query(
 `SELECT 1 FROM alocacoes_zen_pendentes a
-  WHERE a.pedido_id = $1 AND a.cancelado_em IS NULL AND ltrim(a.numero_serie, '#') = $2
+  WHERE a.pedido_id = $1 AND a.cancelado_em IS NULL AND a.alocado_em IS NULL AND ltrim(a.numero_serie, '#') = $2
  UNION ALL
  SELECT 1 FROM movimentacoes m
   WHERE m.tipo = 'separacao' AND m.destino_tipo = 'pedido' AND m.destino_id = $1 AND m.numero_serie_snapshot = $2
-    AND NOT EXISTS (SELECT 1 FROM alocacoes_zen_pendentes a2 WHERE a2.pedido_id = $1 AND ltrim(a2.numero_serie, '#') = $2)
     AND NOT EXISTS (SELECT 1 FROM movimentacoes c WHERE c.tipo = 'cancelamento_separacao' AND c.produto_id = m.produto_id
                      AND c.origem_tipo = 'pedido' AND c.origem_id = $1 AND c.criado_em > m.criado_em)
  LIMIT 1`,
@@ -1752,14 +1751,23 @@ if (origemSaldo.bloqueio) throw Object.assign(new Error(origemSaldo.bloqueio), {
 filtro = origemSaldo.filtro;
 rotulo = origemSaldo.rotulo;
 } else {
-if (linhaSerial.reservation?.id) throw Object.assign(new Error(`Serial ${serialCode} ja esta reservado/alocado no ZenERP`), { status: 409 });
+// 22/12/2026 (ordem 54986): serial que já está alocado NA RESERVA DESTA ORDEM (bipe desfeito pelo
+// "Devolver estoque", que não mexe no Zen) pode ser bipado de novo - reaproveita a alocação.
+if (linhaSerial.reservation?.id && Number(linhaSerial.reservation.id) !== Number(pedido.reservation_id)) throw Object.assign(new Error(`Serial ${serialCode} ja esta reservado/alocado no ZenERP`), { status: 409 });
 stockId = linhaSerial.id;
 }
+// Alocação deste serial já feita no Zen para esta ordem (e não cancelada): não aloca de novo
+const { rows: jaAlocadoZen } = await pool.query(
+`SELECT id FROM alocacoes_zen_pendentes
+  WHERE pedido_id = $1 AND ltrim(numero_serie, '#') = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL LIMIT 1`,
+[pedido.id, numeroSerieLimpo]);
+if (!jaAlocadoZen[0]) {
 await pool.query(
 `INSERT INTO alocacoes_zen_pendentes (pedido_id, item_id, produto_id, sku, unidade_serializada_id, numero_serie, filtro, rotulo, stock_id, operador)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 [pedido.id, item.id, item.produto_id, skuProduto, unidadeLocal[0]?.id ?? null, numeroSerieLimpo, filtro, rotulo, stockId, req.usuario?.nome || null]
 );
+}
 await baixarEstoqueFlutuante(item.produto_id);
 } catch (erroLote) {
 if (unidadeReservada) {
