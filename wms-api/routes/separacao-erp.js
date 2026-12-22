@@ -42,6 +42,18 @@ const express = require('express');
 const pool = require('../db');
 const { zenErpGet, zenErpPost, executarCiclo, sincronizarAlocacaoJaFeita, buscarItensDoPedido, consultarPickingOrderNoZen, ETAPAS_RESTAURAVEIS, importarOrdemPorNumero } = require('../poller');
 const erp = require('../erp'); // camada única do ERP
+const { emHomologacao } = require('../tenant');
+// Homologação (Sankhya, 22/12/2026): o Sankhya não tem ordem de separação nem reserva - a separação é só no
+// WMS (alocação, baixa e movimentações do estoque do WMS) e todo o resto que era feito no Zen fica desligado.
+const soWms = () => emHomologacao();
+async function avancarSeTudoBipado(pedidoId) {
+    const { rows } = await pool.query(
+        `UPDATE pedidos SET etapa_separacao = 'estoque_alocado'
+          WHERE id = $1 AND etapa_separacao = 'reserva_iniciada'
+            AND NOT EXISTS (SELECT 1 FROM itens_pedido WHERE pedido_id = $1 AND status <> 'completo')
+          RETURNING id`, [pedidoId]);
+    return rows.length > 0;
+}
 const { garantirEtiquetaMestre, etiquetaDoProduto, movimentarEtiquetaMestre, usaEtiquetaMestre } = require('../lib/etiqueta-mestre');
 const { exigirCargo } = require('../auth');
 const { prepararTransportadora } = require('../lib/transportadora');
@@ -1040,18 +1052,20 @@ const consultaFila = () => pool.query(
 `SELECT id, numero_erp, etapa_separacao, reservation_id FROM pedidos
 WHERE numero_erp = $1
 AND etapa_separacao NOT IN ('nota_liberada', 'embarque_liberado', 'processado_externamente', 'concluido_no_erp', 'revertido_no_zen')
-AND reservation_id IS NOT NULL
+AND ((reservation_id IS NOT NULL
 AND EXISTS (
 SELECT 1 FROM perfis_separacao ps
 WHERE ps.codigo = pedidos.perfil_separacao_codigo
 AND (pedidos.outgoing_list_id IS NOT NULL OR (to_jsonb(ps) ->> 'termina_ao_finalizar_reserva')::boolean OR (to_jsonb(ps) ->> 'fluxo') = 'so_reserva')
-)`,
+))
+-- ordens do Sankhya (homologação) não têm reserva/lista do Zen
+OR to_jsonb(pedidos) ->> 'erp' = 'sankhya')`,
 [numeroErp]
 );
 let { rows } = await consultaFila();
 // Ordem iniciada direto no Zen (ex.: almoxarifado) que o WMS ainda nao importou (28/10/2026): busca no Zen e importa.
 // Best effort - qualquer falha cai no 404 de sempre. Desliga com IMPORTAR_INICIADAS_DESLIGADO=1.
-if (rows.length === 0 && process.env.IMPORTAR_INICIADAS_DESLIGADO !== '1') {
+if (rows.length === 0 && process.env.IMPORTAR_INICIADAS_DESLIGADO !== '1' && !soWms()) {
 try {
 const importacao = await importarOrdemPorNumero(numeroErp);
 if (importacao.status === 'gravado') {
@@ -1077,7 +1091,7 @@ return res.status(404).json({ erro: `Ordem de separação ${numeroErp} não enco
 }
 
 const pedidoEncontrado = rows[0];
-await sincronizarAlocacaoJaFeita(pedidoEncontrado.id, pedidoEncontrado.reservation_id);
+if (!soWms()) await sincronizarAlocacaoJaFeita(pedidoEncontrado.id, pedidoEncontrado.reservation_id);
 
 res.json(pedidoEncontrado);
 } catch (erro) {
@@ -1294,6 +1308,11 @@ const pedido = await buscarPedido(req.params.pedidoId);
 if (!pedido) {
 return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
 }
+if (soWms()) {
+// Sankhya: sem reserva no ERP - só começa a separação no WMS
+await pool.query(`UPDATE pedidos SET etapa_separacao = 'reserva_iniciada' WHERE id = $1 AND etapa_separacao = 'pendente'`, [pedido.id]);
+return res.json({ status: 'reserva_iniciada', soWms: true });
+}
 if (!pedido.reservation_id) {
 return res.status(400).json({ erro: 'Essa ordem de separação nao tem reservation_id sincronizado ainda' });
 }
@@ -1370,7 +1389,7 @@ const item = itens[0];
 if (!item) return res.status(400).json({ erro: `A caixa ${codigo} não é de nenhum item desta ordem de separação` });
 if (!item.almox) return res.status(400).json({ erro: `${item.sku} não é do almoxarifado - bipe o serial da peça` });
 if (item.serializado) return res.status(400).json({ erro: `${item.sku} tem serial - bipe o serial de cada peça` });
-if (!item.endereco) return res.status(400).json({ erro: `${item.sku} não tem endereço cadastrado no WMS - cadastre o endereço (PE...) no produto para o Zen saber de onde alocar` });
+if (!item.endereco && !soWms()) return res.status(400).json({ erro: `${item.sku} não tem endereço cadastrado no WMS - cadastre o endereço (PE...) no produto para o Zen saber de onde alocar` });
 const falta = Number(item.quantidade_x) - Number(item.quantidade_separada);
 if (falta <= 0) return res.status(400).json({ erro: `Item ${item.sku} ja esta completo` });
 if (quantidade > falta) return res.status(400).json({ erro: `Falta só ${falta} de ${item.sku}` });
@@ -1407,10 +1426,12 @@ etiqueta = { codigo: etq.codigo, saldo: Number(etq.quantidade) };
 }
 etiqueta.semSaldo = baixa < quantidade;
 }
+if (!soWms()) {
 await client.query(
 `INSERT INTO alocacoes_zen_pendentes (pedido_id, item_id, produto_id, sku, filtro, rotulo, operador, quantidade, por_quantidade)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)`,
 [pedido.id, item.id, item.produto_id, item.sku, FILTRO_ALMOX_ZEN(item.endereco), item.endereco, req.usuario?.nome || null, quantidade]);
+}
 await client.query('COMMIT');
 } catch (e) {
 await client.query('ROLLBACK').catch(() => {});
@@ -1424,6 +1445,7 @@ destinoTipo: 'pedido', destinoId: pedido.id, operador: req.usuario?.nome || null
 });
 const { rows: faltando } = await pool.query(`SELECT 1 FROM itens_pedido WHERE pedido_id = $1 AND status <> 'completo' LIMIT 1`, [pedido.id]);
 const pend = await contarPendentes(pedido.id);
+if (soWms()) await avancarSeTudoBipado(pedido.id);
 res.json({
 status: 'almoxarifado_bipado', produto: item.sku,
 quantidadeSeparada: separado.quantidade_separada, quantidadeTotal: separado.quantidade_x,
@@ -1603,6 +1625,9 @@ let skuProduto;
 if (unidadeLocal[0]) {
 skuProduto = unidadeLocal[0].produto_sku;
 serialCode = unidadeLocal[0].numero_serie;
+} else if (soWms()) {
+// Sankhya: o estoque é só o do WMS - serial que o WMS não conhece não tem como ser separado
+return res.status(404).json({ erro: `Serial ${serialBruto} não está no estoque do WMS (bipado "${serialDigitado}"). Na homologação (Sankhya) só dá para separar unidade que o WMS conhece.` });
 } else {
 for (const tentativa of tentativasDeSerial) {
 // 22/12/2026 (serial #454231): o mesmo serial pode ter mais de uma linha no Zen (ex.: uma EXTERNAL antiga e
@@ -1762,6 +1787,20 @@ let novoStatusItem = reservado[0].status;
 // qualquer do mesmo produto - so confirma que ainda esta livre
 // (sem reserva) antes de alocar.
 const ehSerialNosso = !!unidadeLocal[0];
+
+if (soWms()) {
+// Sankhya: alocação e baixa só no WMS (unidade já marcada 'separado' acima)
+await baixarEstoqueFlutuante(item.produto_id);
+await registrarMovimentacao({
+produtoId: item.produto_id, tipo: 'separacao', quantidade: 1, origemTipo: 'vertical', destinoTipo: 'pedido', destinoId: pedido.id,
+operador: req.usuario.nome, unidadeSerializadaId: unidadeLocal[0].id, numeroSerieSnapshot: numeroSerieLimpo,
+});
+const pedidoCompleto = await avancarSeTudoBipado(pedido.id);
+return res.json({
+status: 'unidade_bipada', produto: skuProduto, quantidadeSeparada: novaQuantidade, quantidadeTotal: item.quantidade_x,
+itemCompleto: novoStatusItem === 'completo', pedidoCompleto, tudoBipado: pedidoCompleto, alocacaoPendente: 0, soWms: true,
+});
+}
 
 // ---- ALOCAÇÃO EM LOTE (função 'alocacao_zen_em_lote'): só registra no WMS e deixa a
 // alocação no Zen pro fim (POST /:pedidoId/alocar-pendentes). Sem chamar o Zen aqui.
@@ -2060,6 +2099,7 @@ router.post('/:pedidoId/alocar-pendentes', exigirCargo('picking'), async (req, r
 try {
 const pedido = await buscarPedido(req.params.pedidoId);
 if (!pedido) return res.status(404).json({ erro: 'Ordem de separação nao encontrada' });
+if (soWms()) return res.json({ alocados: 0, erros: [], pendentes: 0, comErro: 0, pedidoCompleto: await avancarSeTudoBipado(pedido.id), conferencia: [], soWms: true });
 res.json(await processarAlocacoesPendentes(pedido, { limite: 300, orcamentoMs: 20000 }));
 } catch (erro) {
 console.error('[alocar-pendentes]', erro?.response?.data || erro);
@@ -2122,6 +2162,11 @@ erro: `Ainda falta alocar item(ns) na reserva antes de finalizar: ${lista}. A or
 });
 }
 
+if (soWms()) {
+// Sankhya: não tem reserva, romaneio, volume nem nota pelo WMS - a separação termina aqui
+await pool.query(`UPDATE pedidos SET etapa_separacao = 'concluido_no_erp' WHERE id = $1`, [pedido.id]);
+return res.json({ status: 'concluido_no_erp', concluida: true, soWms: true });
+}
 await chamarComVerificacao(
 () => erp.reservas.finalizar(pedido.reservation_id, {}),
 () => erp.reservas.porId(pedido.reservation_id).then((r) => r.data?.status),
@@ -2863,7 +2908,7 @@ if (!ETAPAS_VOLTAR_PARA_FILA.includes(pedido.etapa_separacao)) {
 await client.query('ROLLBACK');
 return res.status(400).json({ erro: `A ordem ${pedido.numero_erp} está na etapa "${pedido.etapa_separacao}" - só dá pra voltar pra fila quem está em: ${ETAPAS_VOLTAR_PARA_FILA.join(', ')}` });
 }
-if (!pedido.reservation_id) {
+if (!pedido.reservation_id && !soWms()) {
 await client.query('ROLLBACK');
 return res.status(400).json({ erro: `A ordem ${pedido.numero_erp} não tem reserva no ZenERP - não entra na fila de separação` });
 }
