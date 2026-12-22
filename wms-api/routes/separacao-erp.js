@@ -2163,9 +2163,14 @@ erro: `Ainda falta alocar item(ns) na reserva antes de finalizar: ${lista}. A or
 }
 
 if (soWms()) {
-// Sankhya: não tem reserva, romaneio, volume nem nota pelo WMS - a separação termina aqui
+// Sankhya: não tem reserva, romaneio nem nota pelo WMS. Perfil só reserva / baixa de estoque termina aqui;
+// os demais (ex.: Expedição) ainda informam os volumes (definir-volume) e terminam lá.
+if (pedido.fluxo === 'so_reserva' || pedido.termina_ao_finalizar_reserva) {
 await pool.query(`UPDATE pedidos SET etapa_separacao = 'concluido_no_erp' WHERE id = $1`, [pedido.id]);
 return res.json({ status: 'concluido_no_erp', concluida: true, soWms: true });
+}
+await pool.query(`UPDATE pedidos SET etapa_separacao = 'reserva_finalizada' WHERE id = $1`, [pedido.id]);
+return res.json({ status: 'reserva_finalizada', concluida: false, soWms: true });
 }
 await chamarComVerificacao(
 () => erp.reservas.finalizar(pedido.reservation_id, {}),
@@ -2295,6 +2300,12 @@ if (pedido.fluxo === 'so_reserva') {
 return res.status(409).json({ erro: 'Essa ordem termina ao finalizar a reserva: romaneio e nota não são feitos pelo WMS.' });
 }
 
+if (soWms()) {
+// Sankhya: volumes só no WMS (V0000001...); romaneio e nota desligados - a separação termina aqui
+await pool.query(`UPDATE pedidos SET etapa_separacao = 'concluido_no_erp', volume_quantidade = $2 WHERE id = $1`, [pedido.id, quantidade]);
+const volumesWms = await require('../lib/volumes-wms').gerarVolumesDoPedido(pedido.id, quantidade);
+return res.json({ status: 'concluido_no_erp', quantidade, volumesWms, soWms: true });
+}
 await chamarComVerificacao(
 () => erp.romaneio.criarVolumes(pedido.outgoing_list_id, { quantity: quantidade }),
 () => erp.romaneio.porId(pedido.outgoing_list_id).then((r) => r.data?.status),
