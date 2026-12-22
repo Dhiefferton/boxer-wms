@@ -19,6 +19,7 @@ const erp = require('../erp'); // camada única do ERP (notas de entrada)
 const pool = require('../db');
 const { criarPalletRecebimento } = require('./recebimento');
 const { exigirCargo } = require('../auth');
+const { emHomologacao } = require('../tenant');
 const { flagAtiva, exigirFlag } = require('../lib/feature-flags');
 const { garantirAlmoxVertical, codigoLote } = require('../lib/almox-vertical');
 const { lastroEfetivo, calcularTotalPorPallet } = require('../lib/capacidadePallet');
@@ -280,7 +281,7 @@ router.get('/', async (req, res) => {
         res.json(notas);
     } catch (erro) {
         console.error(erro);
-        res.status(502).json({ erro: 'Falha ao consultar notas fiscais de importação no ZenERP' });
+        res.status(502).json({ erro: emHomologacao() ? `Falha ao consultar as notas de importação no Sankhya: ${erro.message}` : 'Falha ao consultar notas fiscais de importação no ZenERP' });
     }
 });
 
@@ -496,7 +497,7 @@ router.get('/:id/itens', async (req, res) => {
     } catch (erro) {
         await client.query('ROLLBACK');
         console.error(erro);
-        res.status(502).json({ erro: 'Falha ao consultar/iniciar itens da nota fiscal' });
+        res.status(502).json({ erro: emHomologacao() ? `Falha ao consultar/iniciar itens da nota no Sankhya: ${erro.message}` : 'Falha ao consultar/iniciar itens da nota fiscal' });
     } finally {
         client.release();
     }
