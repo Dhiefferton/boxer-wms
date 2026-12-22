@@ -302,6 +302,20 @@ async function conferirReservaNoZen(pedido) {
                     `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: faltam ${qtd}. Já tentei realocar 2 vezes - confira a reserva no Zen.`);
                 continue;
             }
+            // 22/12/2026: serial do Zen marcado como alocado mas cuja linha NÃO está na reserva (desalocado no Zen):
+            // volta para a fila pela própria linha do serial (antes só serial "nosso" voltava).
+            const naReserva = new Set(linhas.map((l) => String(l.id)));
+            const { rows: zenFora } = await pool.query(
+                `SELECT id FROM alocacoes_zen_pendentes WHERE pedido_id = $1 AND sku = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL
+                    AND stock_id IS NOT NULL AND NOT (COALESCE(zen_stock_id, stock_id)::text = ANY($3::text[]))
+                  ORDER BY id LIMIT $4`, [pedido.id, e.sku, [...naReserva], qtd]);
+            if (zenFora.length) {
+                await pool.query(`UPDATE alocacoes_zen_pendentes SET alocado_em = NULL, zen_stock_id = NULL, tentativas = 0, erro = NULL,
+                                         processando_ate = NULL WHERE id = ANY($1::bigint[])`, [zenFora.map((r) => r.id)]);
+                await registrar(e.sku, e.alocado, reservado, 'falta_realocar',
+                    `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: ${zenFora.length} serial(is) do Zen voltaram para a fila de alocação.`);
+                if (zenFora.length >= qtd) continue;
+            }
             const { rows: modelo } = await pool.query(
                 `SELECT * FROM alocacoes_zen_pendentes WHERE pedido_id = $1 AND sku = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL AND stock_id IS NULL
                   ORDER BY id DESC LIMIT 1`, [pedido.id, e.sku]);
@@ -313,7 +327,7 @@ async function conferirReservaNoZen(pedido) {
             await pool.query(
                 `INSERT INTO alocacoes_zen_pendentes (pedido_id, item_id, produto_id, sku, filtro, rotulo, operador, quantidade)
                  SELECT $1, $2, $3, $4, $5, $6, 'Conferência da reserva', 1 FROM generate_series(1, $7)`,
-                [pedido.id, m.item_id, m.produto_id, e.sku, m.filtro, m.rotulo, qtd]);
+                [pedido.id, m.item_id, m.produto_id, e.sku, m.filtro, m.rotulo, qtd - zenFora.length]);
             await registrar(e.sku, e.alocado, reservado, 'falta_realocar',
                 `O Zen tem ${reservado} reservado(s) e o separado é ${e.alocado}: faltam ${qtd}. Voltaram para a fila de alocação.`);
         }
@@ -432,6 +446,12 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
                         resultado.alocados += 1; continue;
                     }
                 }
+                if (linha && linha.type && linha.type !== 'REGULAR' && serialZen) {
+                    const regular = (await erp.estoque.linhas({
+                        q: `serial.code=='${serialZen.replace(/'/g, '')}';productPacking.product.code=='${r.sku}';type==REGULAR`, max: 5,
+                    })).data?.find((l) => String(l.serial?.code || '').trim() === serialZen);
+                    if (regular) { linha = regular; await pool.query(`UPDATE alocacoes_zen_pendentes SET stock_id = $2 WHERE id = $1`, [r.id, regular.id]); }
+                }
                 if (!linha) { await soltar(r.id, 'linha do serial não existe mais no Zen'); resultado.erros.push(`${r.sku} ${r.numero_serie || ''}: linha não existe mais no Zen`); continue; }
                 if (Number(linha.reservation?.id) === Number(pedido.reservation_id)) {
                     await pool.query(`UPDATE alocacoes_zen_pendentes SET alocado_em = now(), processando_ate = NULL, zen_stock_id = $2, erro = NULL WHERE id = $1`, [r.id, linha.id]);
@@ -535,7 +555,9 @@ async function processarAlocacoesPendentes(pedido, { limite = 40, orcamentoMs = 
     // Conferência do total reservado no Zen x alocado pelo WMS (sobra devolve, falta volta para a fila)
     let conferencia = [];
     // Só confere quando esta rodada alocou algo, com a reserva ainda aberta no WMS (nunca depois de finalizar)
-    if (n === 0 && resultado.alocados > 0 && ['reserva_iniciada', 'estoque_alocado'].includes(pedido.etapa_separacao)) {
+    // 22/12/2026: confere também quando nada foi alocado nesta rodada (ex.: "Alocar no Zen" com tudo marcado como
+    // alocado no WMS mas parcial no Zen) - a falta volta para a fila e é alocada na próxima rodada.
+    if (n === 0 && ['reserva_iniciada', 'estoque_alocado'].includes(pedido.etapa_separacao)) {
         try { conferencia = await conferirReservaNoZen(pedido); }
         catch (e) { console.error(`[conferencia-reserva] pedido ${pedido.numero_erp}:`, e?.response?.data || e.message); }
         if (conferencia.some((c) => c.acao === 'falta_realocar')) ({ n, com_erro } = await contarPendentes(pedido.id));
@@ -1583,12 +1605,17 @@ skuProduto = unidadeLocal[0].produto_sku;
 serialCode = unidadeLocal[0].numero_serie;
 } else {
 for (const tentativa of tentativasDeSerial) {
+// 22/12/2026 (serial #454231): o mesmo serial pode ter mais de uma linha no Zen (ex.: uma EXTERNAL antiga e
+// a REGULAR atual) - prefere a REGULAR livre (ou já nesta reserva); EXTERNAL não pode ser alocada.
 const respostaSerial = await erp.estoque.linhas({
 q: `serial.code=='${tentativa}'`,
-max: 1,
+max: 10,
 });
-if (respostaSerial.data?.[0]) {
-linhaSerial = respostaSerial.data[0];
+const opcoesSerial = respostaSerial.data || [];
+const melhorLinha = opcoesSerial.find((l) => l.type === 'REGULAR' && (!l.reservation?.id || Number(l.reservation.id) === Number(pedido.reservation_id)))
+    || opcoesSerial.find((l) => l.type === 'REGULAR') || opcoesSerial[0];
+if (melhorLinha) {
+linhaSerial = melhorLinha;
 serialCode = tentativa;
 break;
 }
@@ -1756,12 +1783,14 @@ rotulo = origemSaldo.rotulo;
 if (linhaSerial.reservation?.id && Number(linhaSerial.reservation.id) !== Number(pedido.reservation_id)) throw Object.assign(new Error(`Serial ${serialCode} ja esta reservado/alocado no ZenERP`), { status: 409 });
 stockId = linhaSerial.id;
 }
-// Alocação deste serial já feita no Zen para esta ordem (e não cancelada): não aloca de novo
-const { rows: jaAlocadoZen } = await pool.query(
-`SELECT id FROM alocacoes_zen_pendentes
-  WHERE pedido_id = $1 AND ltrim(numero_serie, '#') = $2 AND alocado_em IS NOT NULL AND cancelado_em IS NULL LIMIT 1`,
+// Alocações antigas deste serial nesta ordem (bipe desfeito) não valem mais: a nova linha manda.
+// Serial do Zen que JÁ está nesta reserva: o processamento reconhece pela linha e não aloca de novo.
+await pool.query(
+`UPDATE alocacoes_zen_pendentes SET cancelado_em = now(), processando_ate = NULL,
+        erro = COALESCE(erro || ' | ', '') || 'substituída por novo bipe'
+  WHERE pedido_id = $1 AND ltrim(numero_serie, '#') = $2 AND cancelado_em IS NULL`,
 [pedido.id, numeroSerieLimpo]);
-if (!jaAlocadoZen[0]) {
+{
 await pool.query(
 `INSERT INTO alocacoes_zen_pendentes (pedido_id, item_id, produto_id, sku, unidade_serializada_id, numero_serie, filtro, rotulo, stock_id, operador)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -2742,6 +2771,15 @@ await client.query(
 `UPDATE itens_pedido SET quantidade_separada = 0, status = 'pendente' WHERE id = $1`,
 [item.id]
 );
+// 22/12/2026 (ordem 54986): as alocações do item saem da fila do WMS junto com o bipe. Antes ficavam
+// "alocadas" no WMS para sempre, mesmo depois de alguém desalocar no Zen, e o rebipe não alocava de novo.
+// Se o Zen ainda tiver a unidade na reserva, o rebipe/conferência reconhece e não aloca em dobro.
+await client.query(
+`UPDATE alocacoes_zen_pendentes SET cancelado_em = now(), processando_ate = NULL,
+        erro = COALESCE(erro || ' | ', '') || 'bipe desfeito (Devolver estoque)'
+  WHERE pedido_id = $1 AND item_id = $2 AND cancelado_em IS NULL`,
+[req.params.pedidoId, item.id]
+).catch(() => {});
 
 // Registra 1 movimentacao por unidade reativada, com o numero de
 // serie real (mesmo padrao que a bipagem usa - ver linha ~1002) - assim
